@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Data } from "plotly.js";
 import Plot from "./Plot";
 
-function drawdowns(wealth: (number | null)[]): (number | null)[] {
+export function drawdowns(wealth: (number | null)[]): (number | null)[] {
   let peak = 0;
   let missing = false;
   return wealth.map((value) => {

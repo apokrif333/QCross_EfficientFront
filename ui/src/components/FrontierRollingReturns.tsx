@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import type { Data, Layout } from "plotly.js";
 import type { FrontierResult } from "../types";
-import { number, percent } from "../lib/display";
+import { number, percent, escapeHtml } from "../lib/display";
 import {
   rollingReturnDifferences,
   rollingReturns,
 } from "../lib/rollingReturns";
 import { linearQuantile } from "../lib/statistics";
 import Plot from "./Plot";
+import ConditionalReturns from "./ConditionalReturns";
 
 function availablePaths(result: FrontierResult) {
   const control = result.portfolio_controls;
@@ -101,6 +102,7 @@ export default function FrontierRollingReturns({
 }) {
   const paths = availablePaths(result);
   const [pathId, setPathId] = useState(paths[0]?.id);
+  const [futureYears, setFutureYears] = useState(1);
   const path = paths.find(({ id }) => id === pathId) ?? paths[0];
   const managedWealth =
     path && "managedWealth" in path ? path.managedWealth : undefined;
@@ -356,6 +358,78 @@ export default function FrontierRollingReturns({
               </div>
             </>
           )}
+          <h3>Скользящая будущая доходность после комиссий и налогов</h3>
+          <label>
+            Период будущей доходности, лет
+            <select
+              value={futureYears}
+              onChange={(event) => setFutureYears(Number(event.target.value))}
+            >
+              {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="hint">
+            Каждая точка показывает среднегодовую доходность за следующие
+            выбранные годы. Показаны только полные периоды доступной истории.
+          </p>
+          <Plot
+            title="Скользящая будущая доходность после комиссий и налогов"
+            data={paths
+              .filter((p) => p.id !== "passive-vs-managed")
+              .sort((a, b) =>
+                a.name.localeCompare(b.name, "ru", { numeric: true }),
+              )
+              .map((p): Data => {
+                const window = futureYears * 12;
+                const passive = p.id === "passive";
+                const y = p.months.map((_, i) => {
+                  const start = p.wealth[i];
+                  const end = p.wealth[i + window];
+                  if (
+                    start == null ||
+                    start <= 0 ||
+                    end == null ||
+                    end < 0 ||
+                    p.wealth
+                      .slice(i, i + window + 1)
+                      .some((v) => v == null || !Number.isFinite(v) || v < 0)
+                  )
+                    return null;
+                  return Math.pow(end / start, 1 / futureYears) - 1;
+                });
+                return {
+                  type: "scatter",
+                  mode: y.some((value, i) => value !== null && y[i + 1] != null)
+                    ? "lines"
+                    : "markers",
+                  name: p.name,
+                  x: p.months.map((month) => `${month}-01`),
+                  y,
+                  // Keep coinciding returns visible for both portfolios.
+                  ...(passive && {
+                    zorder: 1,
+                    line: { dash: "dash" },
+                    marker: { symbol: "circle-open", size: 12 },
+                  }),
+                  hovertemplate: `${escapeHtml(p.name)}<br>%{x}<br>Среднегодовая доходность: %{y:.2%}<extra></extra>`,
+                };
+              })}
+            layout={{
+              xaxis: { title: { text: "Начало периода" }, type: "date" },
+              yaxis: {
+                title: { text: "Среднегодовая доходность" },
+                type: "linear",
+                tickformat: ".0%",
+              },
+            }}
+          />
+          <ConditionalReturns
+            paths={paths.filter((p) => p.id !== "passive-vs-managed")}
+          />
         </>
       ) : (
         <p className="hint">

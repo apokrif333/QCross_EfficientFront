@@ -13,6 +13,7 @@ import {
   eventLabels,
 } from "../lib/tradingCosts";
 import Plot from "./Plot";
+import { drawdowns } from "./PortfolioPathCharts";
 
 const columns = [
   ["annualized_cagr", "CAGR"],
@@ -20,12 +21,12 @@ const columns = [
   ["annualized_volatility", "Волатильность"],
   ["historical_sharpe_ratio", "Sharpe"],
   ["sortino_ratio", "Sortino"],
+  ["calmar_ratio", "Calmar"],
   ["maximum_drawdown", "Макс. просадка"],
   ["terminal_wealth", "Капитал из $1"],
-  ["total_commissions", "Накопленные комиссии, % от начального капитала"],
-  ["total_capital_gains_tax", "Налог, % от начального капитала"],
-  ["total_costs", "Совокупные издержки, % от начального капитала"],
-  ...annualCostKeys.map((key) => [key, costLabels[key]] as const),
+  ...annualCostKeys
+    .filter((key) => key !== "annualized_total_costs")
+    .map((key) => [key, costLabels[key]] as const),
   ["trade_count", "Сделки"],
   ["rebalancing_events", "Ребалансировки"],
   ["annualized_turnover", "Оборот в год"],
@@ -62,6 +63,10 @@ export default function RebalancingView({
     [selected, setSelected] = useState("calendar_12");
   const [sort, setSort] = useState<SortKey>("annualized_cagr"),
     [descending, setDescending] = useState(true);
+  const [riskAxis, setRiskAxis] = useState<"volatility" | "drawdown">(
+    "volatility",
+  );
+  const [logScale, setLogScale] = useState(false);
   const side = gross ? "gross" : "net";
   const taxed = !!r.capital_gains_tax_rate;
   const visibleColumns = columns.filter(
@@ -72,9 +77,13 @@ export default function RebalancingView({
         r.strategies.some((s) => s[key as keyof typeof costLabels] != null)),
   );
   const value = (s: RebalancingStrategy, key: SortKey): number | null =>
-    key in s[side]
-      ? s[side][key as keyof typeof s.net]
-      : (s[key as keyof RebalancingStrategy] as number);
+    key === "calmar_ratio"
+      ? s[side].annualized_cagr != null && s[side].maximum_drawdown > 0
+        ? s[side].annualized_cagr / s[side].maximum_drawdown
+        : null
+      : key in s[side]
+        ? s[side][key as keyof typeof s.net]
+        : (s[key as keyof RebalancingStrategy] as number);
   const format = (s: RebalancingStrategy, key: SortKey) => {
     const v = value(s, key);
     if (key === "terminal_wealth") return v == null ? "—" : `$${number(v, 4)}`;
@@ -83,6 +92,7 @@ export default function RebalancingView({
       [
         "historical_sharpe_ratio",
         "sortino_ratio",
+        "calmar_ratio",
         "trade_count",
         "rebalancing_events",
       ].includes(key)
@@ -119,13 +129,21 @@ export default function RebalancingView({
       }<extra></extra>`;
     const calendar = [...r.strategies].sort(byName);
     const points = calendar.map((s) => ({
-      x: s[side].annualized_volatility,
+      x:
+        riskAxis === "volatility"
+          ? s[side].annualized_volatility
+          : s[side].maximum_drawdown,
       y: s[side].annualized_cagr,
     }));
     const axes = {
       yaxis: { title: { text: "CAGR, % годовых" }, tickformat: ".1%" },
       xaxis: {
-        title: { text: "Историческая волатильность" },
+        title: {
+          text:
+            riskAxis === "volatility"
+              ? "Историческая волатильность"
+              : "Макс. просадка",
+        },
         tickformat: ".1%",
       },
     };
@@ -151,7 +169,7 @@ export default function RebalancingView({
       ),
       axes,
     };
-  }, [r, side]);
+  }, [r, side, riskAxis]);
   const dates = [
     `${r.months[0]}-01`,
     `${r.months[0]}-01`,
@@ -160,6 +178,14 @@ export default function RebalancingView({
       return new Date(Date.UTC(y, month, 0)).toISOString().slice(0, 10);
     }),
   ];
+  const wealthPath = (s: RebalancingStrategy) =>
+    gross
+      ? [1, ...s.gross_wealth]
+      : [
+          1,
+          s.initial_net_wealth ?? 1 - (s.events[0]?.commissions ?? 0),
+          ...s.net_wealth.slice(1),
+        ];
   return (
     <>
       <p className="hint">
@@ -245,6 +271,22 @@ export default function RebalancingView({
         первоначального входа.
       </p>
       <h4>Правила ребалансировки: фактические доходность и риск</h4>
+      <div className="segmented" aria-label="Показатель оси X">
+        <button
+          aria-pressed={riskAxis === "volatility"}
+          className={riskAxis === "volatility" ? "active" : ""}
+          onClick={() => setRiskAxis("volatility")}
+        >
+          Историческая волатильность
+        </button>
+        <button
+          aria-pressed={riskAxis === "drawdown"}
+          className={riskAxis === "drawdown" ? "active" : ""}
+          onClick={() => setRiskAxis("drawdown")}
+        >
+          Макс. просадки
+        </button>
+      </div>
       <Plot
         title="Правила ребалансировки: фактические доходность и риск"
         data={plotData.calendar}
@@ -266,6 +308,22 @@ export default function RebalancingView({
         Кривые капитала {gross ? "до" : "после"} комиссий
         {taxed ? " и налогов" : ""}
       </h3>
+      <div className="segmented" aria-label="Шкала капитала">
+        <button
+          aria-pressed={!logScale}
+          className={!logScale ? "active" : ""}
+          onClick={() => setLogScale(false)}
+        >
+          Линейная
+        </button>
+        <button
+          aria-pressed={logScale}
+          className={logScale ? "active" : ""}
+          onClick={() => setLogScale(true)}
+        >
+          Логарифмическая
+        </button>
+      </div>
       <Plot
         title="Капитал по правилам ребалансировки"
         data={[...r.strategies].sort(byName).map(
@@ -275,13 +333,7 @@ export default function RebalancingView({
               mode: "lines",
               name: s.label,
               x: dates,
-              y: gross
-                ? [1, ...s.gross_wealth]
-                : [
-                    1,
-                    s.initial_net_wealth ?? 1 - (s.events[0]?.commissions ?? 0),
-                    ...s.net_wealth.slice(1),
-                  ],
+              y: wealthPath(s),
               visible:
                 s.annual_baseline ||
                 s.id === selected ||
@@ -294,7 +346,41 @@ export default function RebalancingView({
             }) as Data,
         )}
         layout={{
-          yaxis: { title: { text: "Капитал из $1" } },
+          yaxis: {
+            title: { text: "Капитал из $1" },
+            type: logScale ? "log" : "linear",
+          },
+          xaxis: { title: { text: "Месяц" } },
+        }}
+      />
+      <h3>
+        Просадки {gross ? "до" : "после"} комиссий
+        {taxed ? " и налогов" : ""}
+      </h3>
+      <Plot
+        title="Просадки по правилам ребалансировки"
+        data={[...r.strategies].sort(byName).map(
+          (s) =>
+            ({
+              type: "scatter",
+              mode: "lines",
+              name: s.label,
+              x: dates,
+              y: drawdowns(wealthPath(s)),
+              visible:
+                s.annual_baseline || s.id === "calendar_None"
+                  ? true
+                  : "legendonly",
+              line: { width: s.annual_baseline ? 3 : 1.5 },
+              hovertemplate: `${escapeHtml(s.label)}<br>%{x}<br>Просадка: %{y:.2%}<extra></extra>`,
+            }) as Data,
+        )}
+        layout={{
+          yaxis: {
+            title: { text: "Просадка" },
+            type: "linear",
+            tickformat: ".0%",
+          },
           xaxis: { title: { text: "Месяц" } },
         }}
       />

@@ -94,6 +94,46 @@ it("plots all strategies with volatility on X and CAGR on Y", () => {
   expect(equity.data.map((trace: { name: string }) => trace.name)).toEqual(
     ordered.map((s) => s.label),
   );
+  const drawdowns = plots.mock.calls.find(
+    ([p]) => p.title === "Просадки по правилам ребалансировки",
+  )![0];
+  expect(drawdowns.data.map((trace: { name: string }) => trace.name)).toEqual(
+    ordered.map((s) => s.label),
+  );
+  expect(
+    drawdowns.data.map((trace: { visible: boolean | string }) => trace.visible),
+  ).toEqual(
+    ordered.map((s) =>
+      s.annual_baseline || s.id === "calendar_None" ? true : "legendonly",
+    ),
+  );
+  expect(drawdowns.layout.yaxis.type).toBe("linear");
+  expect(drawdowns.data[0].x).toEqual(equity.data[0].x);
+  let peak = 0;
+  for (const [index, value] of equity.data[0].y.entries()) {
+    if (value == null) break;
+    peak = Math.max(peak, value);
+    expect(drawdowns.data[0].y[index]).toBeCloseTo(value / peak - 1);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Макс. просадки" }));
+  const drawdownPlot = [...plots.mock.calls]
+    .reverse()
+    .find(
+      ([p]) =>
+        p.title === "Правила ребалансировки: фактические доходность и риск",
+    )![0];
+  expect(drawdownPlot.data[0].x[0]).toBe(ordered[0].net.maximum_drawdown);
+  expect(drawdownPlot.layout.xaxis.title.text).toBe("Макс. просадка");
+  fireEvent.click(screen.getByRole("button", { name: "Логарифмическая" }));
+  const logPlot = [...plots.mock.calls]
+    .reverse()
+    .find(([p]) => p.title === "Капитал по правилам ребалансировки")![0];
+  expect(logPlot.layout.yaxis.type).toBe("log");
+  expect(logPlot.data[0].y).toEqual(equity.data[0].y);
+  fireEvent.click(screen.getByRole("button", { name: "Линейная" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Историческая волатильность" }),
+  );
   const weights = plots.mock.calls.find(
     ([p]) => p.title === "Фактические веса портфеля",
   )![0];
@@ -111,10 +151,15 @@ it("plots all strategies with volatility on X and CAGR on Y", () => {
     name: "Сравнение правил ребалансировки",
   });
   expect(within(table).getAllByRole("row")).toHaveLength(22);
+  const headers = within(table).getAllByRole("columnheader");
+  expect(headers).toHaveLength(14);
+  expect(headers[6]).toHaveTextContent("Calmar");
   const annual = result.strategies.find((s) => s.id === "calendar_12")!;
-  const annualRow = screen.getByText(/Каждый год · базовый/).closest("tr")!;
-  expect(within(annualRow).getAllByRole("cell")[8]).toHaveTextContent(
-    `${(annual.total_commissions * 100).toFixed(4)}%`,
+  const annualRow = within(table)
+    .getAllByRole("row")
+    .find((row) => row.textContent?.includes(annual.label))!;
+  expect(within(annualRow).getAllByRole("cell")[6]).toHaveTextContent(
+    (annual.net.annualized_cagr! / annual.net.maximum_drawdown).toFixed(3),
   );
   expect(screen.getByText(/Каждый год · базовый/).closest("tr")).toHaveClass(
     "annual-baseline",
@@ -127,6 +172,11 @@ it("plots all strategies with volatility on X and CAGR on Y", () => {
         p.title === "Правила ребалансировки: фактические доходность и риск",
     )![0];
   expect(updated.data[0].x).not.toEqual(calendar.data[0].x);
+  const grossDrawdowns = [...plots.mock.calls]
+    .reverse()
+    .find(([p]) => p.title === "Просадки по правилам ребалансировки")![0];
+  expect(grossDrawdowns.data[0].y[1]).toBe(0);
+  expect(grossDrawdowns.data[0].y).not.toEqual(drawdowns.data[0].y);
 });
 it("round-trips actual simulation results and validates explicit user weights", () => {
   const request = result.reproducibility.api_request!;

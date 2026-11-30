@@ -61,6 +61,93 @@ it("updates the bars, positive window counts and percentile thresholds from the 
   )[0];
   expect(bars.x).toHaveLength(13);
   expect(bars.customdata[0]).toBe("2020-01 — 2020-12");
+  const future = JSON.parse(
+    screen.getByRole("img", {
+      name: "Скользящая будущая доходность после комиссий и налогов",
+    }).textContent!,
+  );
+  const optimized = future.find(
+    (trace: { name: string }) => trace.name === "Портфель по выбранной цели",
+  );
+  expect(optimized.x[0]).toBe("2020-01-01");
+  expect(optimized.y[0]).toBeCloseTo(1);
+  expect(optimized.y[12]).toBeCloseTo(1);
+  expect(optimized.y[13]).toBeNull();
+  const passive = future.find(
+    (trace: { name: string }) => trace.name === "Ваш пассивный портфель",
+  );
+  const managed = future.find(
+    (trace: { name: string }) => trace.name === "Ваш портфель под управлением",
+  );
+  expect(passive.y).toEqual(optimized.y);
+  expect(passive).toMatchObject({
+    mode: "lines",
+    zorder: 1,
+    line: { dash: "dash" },
+  });
+  expect(managed.y[0]).toBe(0);
+  expect(screen.getByLabelText("Исследуемый портфель")).toBeInTheDocument();
+  expect(
+    screen.getByLabelText("Горизонт будущей доходности при просадке, лет"),
+  ).toHaveValue("10");
+  fireEvent.change(screen.getByLabelText("Исследуемый портфель"), {
+    target: { value: "optimized" },
+  });
+  fireEvent.change(
+    screen.getByLabelText("Горизонт будущей доходности при просадке, лет"),
+    { target: { value: "1" } },
+  );
+  expect(
+    screen.getByRole("table", {
+      name: "Будущая доходность и текущая просадка",
+    }),
+  ).toBeInTheDocument();
+  const drawRow = within(
+    screen.getByRole("table", {
+      name: "Будущая доходность и текущая просадка",
+    }),
+  ).getAllByRole("row")[1];
+  const drawCells = within(drawRow).getAllByRole("cell");
+  expect(drawCells[1].style.backgroundColor).toBe("");
+  expect(
+    drawCells.slice(2).every((cell) => cell.style.backgroundColor !== ""),
+  ).toBe(true);
+  fireEvent.change(screen.getByLabelText("Период прошлой доходности, лет"), {
+    target: { value: "1" },
+  });
+  fireEvent.change(
+    screen.getByLabelText("Период будущей доходности для квантилей, лет"),
+    { target: { value: "1" } },
+  );
+  expect(
+    screen.getByRole("table", { name: "Будущая и прошлая доходность" }),
+  ).toBeInTheDocument();
+  const pastRow = within(
+    screen.getByRole("table", { name: "Будущая и прошлая доходность" }),
+  ).getAllByRole("row")[1];
+  const pastCells = within(pastRow).getAllByRole("cell");
+  expect(pastCells[2].style.backgroundColor).toBe("");
+  expect(
+    pastCells.slice(3).every((cell) => cell.style.backgroundColor !== ""),
+  ).toBe(true);
+  fireEvent.change(screen.getByLabelText("Период будущей доходности, лет"), {
+    target: { value: "2" },
+  });
+  const twoYears = JSON.parse(
+    screen.getByRole("img", {
+      name: "Скользящая будущая доходность после комиссий и налогов",
+    }).textContent!,
+  );
+  expect(
+    twoYears.find(
+      (trace: { name: string }) => trace.name === "Ваш пассивный портфель",
+    ),
+  ).toMatchObject({ mode: "markers", marker: { symbol: "circle-open" } });
+  expect(
+    twoYears.find(
+      (trace: { name: string }) => trace.name === "Портфель по выбранной цели",
+    ).y[0],
+  ).toBeCloseTo(1);
   expect(screen.getByText("Положительные: 2 (15.38%)")).toBeInTheDocument();
   expect(screen.getByText("Отрицательные: 11 (84.62%)")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Верхний персентиль"), {

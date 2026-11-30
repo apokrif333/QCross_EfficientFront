@@ -7,6 +7,14 @@ class DownsideSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     target_annual: float = Field(gt=0, le=10)
     lookback_months: int = Field(strict=True, ge=1, le=24)
+    tv_mode: Literal["portfolio", "per_asset"] = "portfolio"
+    destination: Literal["hedge", "remaining"] = "hedge"
+
+    @model_validator(mode="after")
+    def valid_destination(self):
+        if self.tv_mode == "portfolio" and self.destination == "remaining":
+            raise ValueError("Remaining Assets requires Per-Asset TV.")
+        return self
 
 
 class TrendRule(BaseModel):

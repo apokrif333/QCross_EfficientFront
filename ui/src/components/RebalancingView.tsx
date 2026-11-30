@@ -44,7 +44,7 @@ function shortStrategy(s: RebalancingStrategy): string {
     calendar_36: "3 года",
     calendar_48: "4 года",
     calendar_60: "5 лет",
-    calendar_None: "B&H",
+    calendar_None: s.label === "Только сигналы TV" ? "TV" : "B&H",
   };
   return labels[s.id] ?? s.label;
 }

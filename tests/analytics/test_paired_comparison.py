@@ -47,6 +47,7 @@ def test_paired_sampling_alignment_and_moments(panel, method, basis):
     panel.returns.iloc[:, :] = values
     options = dict(
         bootstrap_iterations=6,
+        expected_block_length=12,
         objectives=["gmv"],
         covariance_method=method,
         user_weights=USER,

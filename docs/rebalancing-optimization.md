@@ -15,6 +15,13 @@ Calendar timing starts at the first selected observation, irrespective of the
 calendar year. Fees, entry and terminal-trade conventions use the shared
 [simulation engine](rebalancing-engine.md).
 
+With Portfolio TV or Per-Asset TV, all 21 rules start from the same strategic
+allocation and use the same month-end TV signal. Calendar and threshold events
+restore the current TV target. The strategy without a scheduled or threshold
+rule trades on TV changes and applicable tax settlements. Strategy holdings and
+trade logs include hedge instruments, keyed by the same instrument IDs used for
+the strategic sleeve. See [TV settings and execution](portfolio-controls.md).
+
 ## API
 
 ```http

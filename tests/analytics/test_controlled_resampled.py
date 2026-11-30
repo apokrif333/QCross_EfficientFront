@@ -10,11 +10,14 @@ from tests.analytics.test_controlled_bootstrap import USER, controlled_panel
 
 @pytest.mark.parametrize("method", ["sample", "ledoit_wolf", "nonlinear", "cv_linear"])
 @pytest.mark.parametrize("basis", ["nominal", "real"])
-@pytest.mark.parametrize("mode", ["downside_vol", "trend"])
+@pytest.mark.parametrize("mode", ["downside_vol", "per_asset", "trend"])
 def test_resampled_controlled_points_and_unchanged_curve(panel, method, basis, mode):
-    p = controlled_panel(panel, mode, basis)
+    p = controlled_panel(panel, "downside_vol" if mode == "per_asset" else mode, basis)
+    if mode == "per_asset":
+        p.control_config["downside_vol"].update(tv_mode=mode, destination="hedge")
     options = dict(
         bootstrap_iterations=4,
+        expected_block_length=12,
         frontier_points=3,
         random_seed=42,
         covariance_method=method,

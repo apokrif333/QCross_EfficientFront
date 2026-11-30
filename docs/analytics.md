@@ -343,8 +343,8 @@ control failures remain explicitly reported failures. Diagnostics expose reused 
 computed sample counts. Older snapshots lacking this cache remain readable and
 calculate paths normally; a new Bootstrap run saves reusable summaries.
 
-Rebalancing Optimization is available only for passive portfolios
-(`portfolio_controls.mode = "none"`). Disable Target Downside Volatility or trend
-controls before starting this analysis. The UI disables calculation while controls
-are active; the API rejects such requests before job submission, and the analytics
-engine also enforces the restriction. Historical snapshots remain readable.
+Rebalancing Optimization supports passive portfolios and both Target Volatility
+modes. For a TV request, all calendar and threshold policies act on the common
+TV target for that month. The strategy without regular rebalancing still trades
+on TV changes. SMA/Momentum controls remain available in the other analytics
+views. Historical snapshots remain readable.

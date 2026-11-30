@@ -64,6 +64,7 @@ def test_full_sample_metrics_use_exact_existing_indices_and_aligned_bil(
     weights = np.array([0.2, 0.3, 0.5])
     settings = {
         "bootstrap_iterations": 4,
+        "expected_block_length": 12,
         "objectives": ["gmv"],
         "random_seed": 19,
         "covariance_method": method,
@@ -81,7 +82,14 @@ def test_full_sample_metrics_use_exact_existing_indices_and_aligned_bil(
     robustness = result["efficiency_robustness"]
     expected_records = []
     for i, record in enumerate(robustness["results"]):
-        indices = np.concatenate([v for _, v in bootstrap_generation(splits, 12, 19, i)])
+        indices = np.concatenate(
+            [
+                v
+                for _, v in bootstrap_generation(
+                    splits, settings["expected_block_length"], settings["random_seed"], i
+                )
+            ]
+        )
         expected = manual_metrics(annual_returns(panel.values[indices], weights), rf[indices])
         assert record["observations"] == len(panel.values)
         for key, value in expected.items():

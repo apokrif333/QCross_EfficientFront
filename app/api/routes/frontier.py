@@ -299,9 +299,20 @@ def asset_trend_sensitivity(
 
 @router.post("/bootstrap-trend-sensitivity", response_model=JobRead, status_code=202)
 def bootstrap_trend_sensitivity(body: BootstrapTrendSensitivityRequest, request: Request) -> dict:
+    return _bootstrap_sensitivity(body, request, mode="trend")
+
+
+@router.post("/bootstrap-downside-sensitivity", response_model=JobRead, status_code=202)
+def bootstrap_downside_sensitivity(
+    body: BootstrapTrendSensitivityRequest, request: Request
+) -> dict:
+    return _bootstrap_sensitivity(body, request, mode="downside_vol")
+
+
+def _bootstrap_sensitivity(body, request, *, mode):
     try:
-        return request.app.state.analytics_jobs.submit_bootstrap_trend_sensitivity(
-            body.bootstrap_job_id
+        return request.app.state.analytics_jobs.submit_bootstrap_sensitivity(
+            body.bootstrap_job_id, mode=mode
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

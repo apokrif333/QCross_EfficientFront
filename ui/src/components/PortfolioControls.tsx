@@ -17,6 +17,8 @@ export default function PortfolioControls({
   locked: boolean;
 }) {
   const c = request.portfolio_controls ?? { mode: "none", hedge_weights: {} };
+  const tv = c.downside_vol ?? { target_annual: 0.09, lookback_months: 12 };
+  const perAsset = tv.tv_mode === "per_asset";
   const weightedAssets = request.instrument_ids.filter(
     (id) => (request.user_weights?.[String(id)] ?? 0) > 0,
   );
@@ -34,6 +36,8 @@ export default function PortfolioControls({
         : null;
   const set = (next: Config) =>
     onChange({ ...request, portfolio_controls: next });
+  const setTv = (settings: Partial<typeof tv>) =>
+    set({ ...c, downside_vol: { ...tv, ...settings } });
   return (
     <section
       className="asset-builder portfolio-controls"
@@ -67,19 +71,30 @@ export default function PortfolioControls({
             {c.mode === "downside_vol" && (
               <>
                 <label>
+                  Режим TV
+                  <select
+                    value={tv.tv_mode ?? "portfolio"}
+                    onChange={(e) => {
+                      const tv_mode = e.target.value as typeof tv.tv_mode;
+                      setTv({
+                        tv_mode,
+                        destination:
+                          tv_mode === "portfolio" ? "hedge" : tv.destination,
+                      });
+                    }}
+                  >
+                    <option value="portfolio">Portfolio TV</option>
+                    <option value="per_asset">Per-Asset TV</option>
+                  </select>
+                </label>
+                <label>
                   Целевая downside volatility, %
                   <input
                     type="number"
                     min="0.01"
-                    value={(c.downside_vol?.target_annual ?? 0.09) * 100}
+                    value={tv.target_annual * 100}
                     onChange={(e) =>
-                      set({
-                        ...c,
-                        downside_vol: {
-                          ...c.downside_vol!,
-                          target_annual: +e.target.value / 100,
-                        },
-                      })
+                      setTv({ target_annual: +e.target.value / 100 })
                     }
                   />
                 </label>
@@ -89,23 +104,34 @@ export default function PortfolioControls({
                     type="number"
                     min="1"
                     max="24"
-                    value={c.downside_vol?.lookback_months ?? 12}
+                    value={tv.lookback_months}
                     onChange={(e) =>
-                      set({
-                        ...c,
-                        downside_vol: {
-                          ...c.downside_vol!,
-                          lookback_months: +e.target.value,
-                        },
-                      })
+                      setTv({ lookback_months: +e.target.value })
                     }
                   />
                 </label>
+                <label>
+                  Перераспределение капитала
+                  <select
+                    disabled={!perAsset}
+                    value={perAsset ? (tv.destination ?? "hedge") : "hedge"}
+                    onChange={(e) =>
+                      setTv({
+                        destination: e.target.value as typeof tv.destination,
+                      })
+                    }
+                  >
+                    <option value="hedge">Hedge Portfolio</option>
+                    {perAsset && (
+                      <option value="remaining">Remaining Assets</option>
+                    )}
+                  </select>
+                </label>
                 <p className="hint">
-                  Расчётная доля исходного портфеля округляется до ближайших
-                  10%. На границе округляем вверх: 85% → 90%. Сигнал запускает
-                  ребалансировку при смене ступени. Хедж: доли должны составлять
-                  100%.
+                  {perAsset
+                    ? "Цель и период общие для всех активов. Remaining Assets добавляет капитал только к активам в пределах цели, а при их отсутствии использует хедж."
+                    : "Расчётная доля исходного портфеля округляется до ближайших 10%. На границе округляем вверх: 85% → 90%. Смена ступени запускает ребалансировку."}
+                  {" Хедж: доли должны составлять 100%."}
                 </p>
               </>
             )}

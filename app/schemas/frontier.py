@@ -157,10 +157,9 @@ class RebalancingOptimizationRequest(AnalyticsRequest):
 
     @model_validator(mode="after")
     def explicit_portfolio(self):
-        if self.portfolio_controls.mode != "none":
+        if self.portfolio_controls.mode == "trend":
             raise ValueError(
-                "Rebalancing optimization is available only for passive portfolios. "
-                "Set portfolio_controls.mode='none'."
+                "Rebalancing optimization supports passive portfolios and Target Volatility."
             )
         if user_allocation(list(map(str, self.instrument_ids)), self.user_weights) is None:
             raise ValueError("Rebalancing optimization requires explicit user_weights.")
@@ -383,6 +382,40 @@ class BootstrapTrendSensitivityResult(BaseModel):
     reproducibility: dict[str, Any]
 
 
+class DownsideSensitivityStats(BaseModel):
+    cagr: float | None
+    drawdown: float | None
+    volatility: float | None
+
+
+class DownsideSensitivityBenchmark(BaseModel):
+    gross: DownsideSensitivityStats
+    net: DownsideSensitivityStats
+    objective: str | None = None
+
+
+class DownsideSensitivityPoint(DownsideSensitivityBenchmark):
+    strategy: Literal["portfolio", "per_asset_hedge", "per_asset_remaining"]
+    target_annual: float = Field(gt=0, le=10)
+    lookback_months: int = Field(ge=1, le=24)
+
+
+class DownsideSensitivity(BaseModel):
+    scope: Literal["historical", "bootstrap_validation"]
+    iterations: int = Field(gt=0)
+    validation_sample_fingerprint: str | None
+    target_annual: float = Field(gt=0, le=10)
+    lookback_months: int = Field(ge=1, le=24)
+    passive: DownsideSensitivityBenchmark
+    optimized: DownsideSensitivityBenchmark | None
+    points: list[DownsideSensitivityPoint]
+
+
+class BootstrapDownsideSensitivityResult(BaseModel):
+    downside_sensitivity: DownsideSensitivity
+    reproducibility: dict[str, Any]
+
+
 class BootstrapResult(AnalyticsResultBase):
     conditional_bootstrap: bool
     sample_fingerprint: str
@@ -462,6 +495,7 @@ class JobRead(BaseModel):
         "rebalancing-optimization",
         "asset-trend-sensitivity",
         "bootstrap-trend-sensitivity",
+        "bootstrap-downside-sensitivity",
         "bootstrap-calibration",
         "bootstrap-calibration-holdout",
     ]
@@ -474,6 +508,7 @@ class JobRead(BaseModel):
     error: str | None = None
     progress: CalibrationProgress | None = None
     bootstrap_trend_sensitivity_available: bool = False
+    bootstrap_downside_sensitivity_available: bool = False
 
 
 class JobResultRead(JobRead):
@@ -486,6 +521,7 @@ class JobResultRead(JobRead):
         | RebalancingOptimizationResult
         | AssetTrendSensitivityResult
         | BootstrapTrendSensitivityResult
+        | BootstrapDownsideSensitivityResult
         | CalibrationResult
         | None
     )

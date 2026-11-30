@@ -22,9 +22,22 @@ export function stable(value: unknown): string {
 }
 export function effectiveRequest(request: ApiRequest): ApiRequest {
   const controls = request.portfolio_controls;
+  const tv = controls?.downside_vol;
   return {
     ...request,
-    portfolio_controls: controls?.mode === "none" ? undefined : controls,
+    portfolio_controls:
+      controls?.mode === "none"
+        ? undefined
+        : controls && tv
+          ? {
+              ...controls,
+              downside_vol: {
+                ...tv,
+                tv_mode: tv.tv_mode ?? "portfolio",
+                destination: tv.destination ?? "hedge",
+              },
+            }
+          : controls,
     transaction_fee_rate: request.transaction_fee_rate ?? 0,
     capital_gains_tax_rate: request.capital_gains_tax_rate ?? 0,
     rebalancing_interval_months:

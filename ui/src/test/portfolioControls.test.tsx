@@ -9,10 +9,16 @@ import {
 import { afterEach, it, expect, vi } from "vitest";
 import PortfolioControls from "../components/PortfolioControls";
 import ControlResults from "../components/ControlResults";
-import { DEFAULT_REQUEST, type ApiRequest } from "../types";
-import { instruments } from "./fixtures";
+import DownsideSensitivity from "../components/DownsideSensitivity";
+import {
+  DEFAULT_REQUEST,
+  type ApiRequest,
+  type DownsideStrategy,
+} from "../types";
+import { instruments, saved } from "./fixtures";
 import { requestSchemaFor } from "../lib/validation";
 import { requestFromRows, rowsFromRequest } from "../lib/allocations";
+import { createSnapshot, parseSnapshot, settingsKey } from "../lib/snapshot";
 
 const plots = vi.hoisted(() => vi.fn());
 vi.mock("../components/Plot", () => ({
@@ -24,6 +30,92 @@ vi.mock("../components/Plot", () => ({
 afterEach(() => {
   cleanup();
   plots.mockClear();
+});
+
+it("keeps legacy Portfolio TV settings equivalent and round-trips Per-Asset TV", () => {
+  const calculation = saved();
+  const legacy: ApiRequest = {
+    ...calculation.request,
+    portfolio_controls: {
+      mode: "downside_vol",
+      hedge_weights: { BIL_REFERENCE: 1 },
+      downside_vol: { target_annual: 0.09, lookback_months: 12 },
+    },
+  };
+  const settings = legacy.portfolio_controls!.downside_vol!;
+  const mode = (
+    tv_mode: "portfolio" | "per_asset",
+    destination: "hedge" | "remaining",
+  ): ApiRequest => ({
+    ...legacy,
+    portfolio_controls: {
+      ...legacy.portfolio_controls!,
+      downside_vol: { ...settings, tv_mode, destination },
+    },
+  });
+  expect(settingsKey(legacy)).toBe(settingsKey(mode("portfolio", "hedge")));
+  expect(settingsKey(legacy)).not.toBe(settingsKey(mode("per_asset", "hedge")));
+  const request = mode("per_asset", "remaining");
+  expect(settingsKey(request)).not.toBe(
+    settingsKey(mode("per_asset", "hedge")),
+  );
+  calculation.request = calculation.result.reproducibility.api_request =
+    request;
+  const restored = parseSnapshot(
+    JSON.stringify(createSnapshot([calculation], instruments)),
+  );
+  expect(
+    restored.calculations[0].request.portfolio_controls?.downside_vol,
+  ).toEqual(request.portfolio_controls?.downside_vol);
+  expect(
+    requestSchemaFor("frontier").safeParse(mode("portfolio", "remaining"))
+      .success,
+  ).toBe(false);
+});
+
+it("plots the two TV sweeps with all strategies and both benchmarks", () => {
+  const strategies: DownsideStrategy[] = [
+    "portfolio",
+    "per_asset_hedge",
+    "per_asset_remaining",
+  ];
+  const metrics = {
+    net: { cagr: 0.04, drawdown: 0.1, volatility: 0.08 },
+    gross: { cagr: 0.05, drawdown: 0.09, volatility: 0.08 },
+  };
+  render(
+    <DownsideSensitivity
+      sensitivity={{
+        scope: "historical",
+        iterations: 1,
+        validation_sample_fingerprint: null,
+        lookback_months: 12,
+        target_annual: 0.05,
+        passive: metrics,
+        optimized: metrics,
+        points: strategies.flatMap((strategy) => [
+          { strategy, target_annual: 0.05, lookback_months: 3, ...metrics },
+          { strategy, target_annual: 0.05, lookback_months: 12, ...metrics },
+          { strategy, target_annual: 0.08, lookback_months: 12, ...metrics },
+        ]),
+      }}
+    />,
+  );
+  expect(
+    plots.mock.lastCall?.[0].data.map((trace: { x: number[] }) => trace.x),
+  ).toEqual(Array(5).fill([3, 12]));
+  fireEvent.change(screen.getByLabelText("Изменяемый параметр TV"), {
+    target: { value: "target_annual" },
+  });
+  fireEvent.change(screen.getByLabelText("База доходности TV"), {
+    target: { value: "gross" },
+  });
+  expect(
+    plots.mock.lastCall?.[0].data.map((trace: { x: number[] }) => trace.x),
+  ).toEqual(Array(5).fill([0.05, 0.08]));
+  expect(
+    plots.mock.lastCall?.[0].data.map((trace: { y: number[] }) => trace.y),
+  ).toEqual(Array(5).fill([0.05, 0.05]));
 });
 
 it("removes trend rules for deleted and replaced assets while retaining hedge weights", () => {
@@ -131,6 +223,22 @@ it("offers exactly three exclusive modes and a reusable BIL hedge", () => {
   expect(
     screen.getByText("Целевая downside volatility, %"),
   ).toBeInTheDocument();
+  const tv = screen.getByRole("combobox", { name: "Режим TV" });
+  const redistribution = screen.getByRole("combobox", {
+    name: "Перераспределение капитала",
+  });
+  expect(tv).toHaveValue("portfolio");
+  expect(redistribution).toBeDisabled();
+  fireEvent.change(tv, { target: { value: "per_asset" } });
+  expect(redistribution).toBeEnabled();
+  fireEvent.change(redistribution, { target: { value: "remaining" } });
+  expect(redistribution).toHaveValue("remaining");
+  expect(
+    screen.getAllByLabelText("Целевая downside volatility, %"),
+  ).toHaveLength(1);
+  expect(screen.getAllByLabelText("Период, месяцев")).toHaveLength(1);
+  fireEvent.change(tv, { target: { value: "portfolio" } });
+  expect(redistribution).toHaveValue("hedge");
 });
 it("validates hedge totals, lookbacks, modes and legacy absence", () => {
   const schema = requestSchemaFor("frontier");

@@ -42,6 +42,7 @@ def run(panel, cache, count=4, **options):
         panel,
         bootstrap_control_cache=cache,
         user_weights=options.pop("user_weights", USER),
+        expected_block_length=options.pop("expected_block_length", 12),
         bootstrap_iterations=count,
         frontier_points=3,
         **options,

@@ -39,11 +39,11 @@ def test_feasibility_respects_constraints_and_numerical_tolerance():
     assert bootstrap._target_solution(engine, 0.06 + 1e-6, 0.03).status == "target_infeasible"
 
 
-def test_default_500_target_generations(panel, monkeypatch):
+def test_default_target_bootstrap_settings(panel, monkeypatch):
     actual = bootstrap._validate_settings
 
     def stop(iterations, block, seed):
-        assert (iterations, block, seed) == (500, 12, 42)
+        assert (iterations, block, seed) == (100, 7, 42)
         actual(iterations, block, seed)
         raise AnalyticsError("checked defaults")
 
@@ -124,6 +124,7 @@ def test_target_constraints_moments_and_shared_indices(panel, basis, method):
         objectives=["target_return", "gmv", "max_sharpe"],
         target_return=0.03,
         bootstrap_iterations=4,
+        expected_block_length=12,
         covariance_method=method,
         asset_constraints={"1": {"max": 0.5}},
         group_constraints={"Equity": {"max": 0.8}},

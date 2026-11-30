@@ -45,7 +45,12 @@ export interface ApiRequest {
 export interface PortfolioControls {
   mode: "none" | "downside_vol" | "trend";
   hedge_weights: Record<string, number>;
-  downside_vol?: { target_annual: number; lookback_months: number };
+  downside_vol?: {
+    target_annual: number;
+    lookback_months: number;
+    tv_mode?: "portfolio" | "per_asset";
+    destination?: "hedge" | "remaining";
+  };
   trend?: {
     destination: "remaining" | "hedge";
     asset_rules: Record<
@@ -369,6 +374,32 @@ export interface BootstrapResult extends BaseResult {
   objectives: Record<string, BootstrapObjective>;
   efficiency_robustness?: EfficiencyDistribution | null;
   trend_sensitivity?: BootstrapTrendSensitivity | null;
+  downside_sensitivity?: DownsideSensitivity | null;
+}
+export type DownsideStrategy =
+  "portfolio" | "per_asset_hedge" | "per_asset_remaining";
+export type DownsideSensitivityStats = Record<
+  "cagr" | "drawdown" | "volatility",
+  number | null
+>;
+export interface DownsideSensitivityBenchmark {
+  gross: DownsideSensitivityStats;
+  net: DownsideSensitivityStats;
+  objective?: string | null;
+}
+export interface DownsideSensitivity {
+  scope: "historical" | "bootstrap_validation";
+  iterations: number;
+  validation_sample_fingerprint: string | null;
+  target_annual: number;
+  lookback_months: number;
+  passive: DownsideSensitivityBenchmark;
+  optimized: DownsideSensitivityBenchmark | null;
+  points: (DownsideSensitivityBenchmark & {
+    strategy: DownsideStrategy;
+    target_annual: number;
+    lookback_months: number;
+  })[];
 }
 export interface BootstrapControlSample {
   status?: string;
@@ -518,8 +549,10 @@ export interface Job<T = Result> {
     | "asset-trend-sensitivity"
     | "bootstrap-trend-sensitivity"
     | "bootstrap-calibration"
-    | "bootstrap-calibration-holdout";
+    | "bootstrap-calibration-holdout"
+    | "bootstrap-downside-sensitivity";
   bootstrap_trend_sensitivity_available?: boolean;
+  bootstrap_downside_sensitivity_available?: boolean;
   status: "running" | "completed" | "failed" | "timed_out" | "cancelled";
   result_url: string;
   status_url: string;

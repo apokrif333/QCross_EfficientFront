@@ -30,7 +30,12 @@ const requestFields = z.object({
         .object({
           target_annual: n.positive().max(10),
           lookback_months: n.int().min(1).max(24),
+          tv_mode: z.enum(["portfolio", "per_asset"]).optional(),
+          destination: z.enum(["hedge", "remaining"]).optional(),
         })
+        .refine(
+          (tv) => tv.tv_mode === "per_asset" || tv.destination !== "remaining",
+        )
         .nullish(),
     })
     .refine(
@@ -140,9 +145,9 @@ export const rollingRequestSchema = requestFields.refine(
 export function requestSchemaFor(kind: Kind) {
   if (kind === "rebalancing-optimization")
     return requestFields
-      .refine((r) => (r.portfolio_controls?.mode ?? "none") === "none", {
+      .refine((r) => r.portfolio_controls?.mode !== "trend", {
         message:
-          "Оптимизация ребалансировки доступна только для пассивного портфеля. Отключите управление портфелем.",
+          "Оптимизация ребалансировки доступна для пассивного портфеля и Target Volatility.",
         path: ["portfolio_controls", "mode"],
       })
       .refine(
@@ -466,7 +471,43 @@ const pairedComparison = z
     ),
   })
   .passthrough();
+const downsideStats = z.object({
+  cagr: n.nullable(),
+  drawdown: n.nullable(),
+  volatility: n.nullable(),
+});
+const downsideBenchmark = z.object({
+  net: downsideStats,
+  gross: downsideStats,
+  objective: z.string().nullish(),
+});
+const downsideSensitivity = z.object({
+  scope: z.enum(["historical", "bootstrap_validation"]),
+  iterations: n.int().positive(),
+  validation_sample_fingerprint: hash.nullable(),
+  target_annual: n.positive().max(10),
+  lookback_months: n.int().min(1).max(24),
+  passive: downsideBenchmark,
+  optimized: downsideBenchmark.nullable(),
+  points: z
+    .array(
+      downsideBenchmark.extend({
+        strategy: z.enum([
+          "portfolio",
+          "per_asset_hedge",
+          "per_asset_remaining",
+        ]),
+        target_annual: n.positive().max(10),
+        lookback_months: n.int().min(1).max(24),
+      }),
+    )
+    .min(1),
+});
 const base = z.object({
+  portfolio_controls: z
+    .object({ downside_sensitivity: downsideSensitivity.optional() })
+    .passthrough()
+    .nullish(),
   asset_trend_sensitivity: assetTrendSensitivity.optional(),
   paired_comparison: pairedComparison.nullable().optional(),
   efficiency_robustness: efficiencyDistribution.nullable().optional(),
@@ -546,6 +587,7 @@ const bootstrapControlPath = z.object({
 const results = {
   "rebalancing-optimization": base
     .extend({
+      assets: z.array(z.string()).min(2).max(30),
       methodology: z.literal("historical_in_sample_rebalancing_comparison_v1"),
       user_weights: weights,
       months: z.array(z.string()),
@@ -651,6 +693,7 @@ const results = {
         )
         .optional(),
       trend_sensitivity: bootstrapTrendSensitivity.nullish(),
+      downside_sensitivity: downsideSensitivity.nullish(),
       objectives: z
         .record(
           z.string(),
@@ -781,7 +824,8 @@ export function validateRecord(value: unknown): void {
     .parse(value);
   requestSchemaFor(record.kind).parse({
     ...record.request,
-    ...(record.kind === "rebalancing-optimization"
+    ...(record.kind === "rebalancing-optimization" &&
+    record.request.portfolio_controls?.mode === "trend"
       ? {
           portfolio_controls: {
             ...record.request.portfolio_controls,
@@ -795,7 +839,8 @@ export function validateRecord(value: unknown): void {
   const r = results[record.kind].parse(record.result);
   requestSchemaFor(record.kind).parse({
     ...r.reproducibility.api_request,
-    ...(record.kind === "rebalancing-optimization"
+    ...(record.kind === "rebalancing-optimization" &&
+    r.reproducibility.api_request.portfolio_controls?.mode === "trend"
       ? {
           portfolio_controls: {
             ...r.reproducibility.api_request.portfolio_controls,
@@ -841,6 +886,15 @@ export function validateRecord(value: unknown): void {
   checkWeights(r);
   if (record.kind === "bootstrap") {
     const b = results.bootstrap.parse(record.result);
+    if (
+      b.downside_sensitivity &&
+      (b.downside_sensitivity.scope !== "bootstrap_validation" ||
+        b.downside_sensitivity.validation_sample_fingerprint !==
+          b.validation_sample_fingerprint)
+    )
+      throw new Error(
+        "Выборки Bootstrap и анализа чувствительности TV различаются.",
+      );
     if (
       b.trend_sensitivity &&
       b.trend_sensitivity.tax_methodology !== b.reproducibility.tax_methodology

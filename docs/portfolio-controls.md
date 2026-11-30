@@ -11,26 +11,57 @@ reporting modes. Real mode applies the monthly inflation adjustment to portfolio
 and hedge performance. Historical runs and sensitivity sweeps use the same
 signal convention, including on resampled months.
 
-Downside mode uses `downside_vol.target_annual` and `lookback_months` (1–24).
-The unconditional downside RMS includes zero for positive base returns and is
-annualized by sqrt(12). It uses the original fixed targets exclusively. Warm-up
-keeps original exposure. Zero downside implies a raw exposure of 100%.
-Each month, the raw exposure is rounded to the nearest 10 percentage points,
-with half steps rounded up. A raw exposure from 85% up to 95% (exclusive) gives
-a target of 90%. `raw_alpha` reports the raw exposure and `alpha` reports the
-rounded target. A change in the rounded target triggers rebalancing for the
-following month. Scheduled rebalancing also uses the rounded target.
-Scaling is an exposure rule, not a realized-risk guarantee.
-All asset trades are aggregated before the existing self-financing fee solver.
+## Target Volatility
+
+`mode=downside_vol` uses a single annual `target_annual` in `(0, 10]` as a decimal
+fraction and a single integer `lookback_months` in `[1, 24]`. Both TV modes use
+`sqrt(12 * mean(min(r, 0)^2))`, with positive-return months contributing a zero to
+the mean. Warm-up keeps the original target weights. Signals use completed
+monthly observations and set the weights for the following month. Zero downside
+gives full exposure.
+
+**Portfolio TV** (`tv_mode=portfolio`, the default for old requests) measures
+downside on monthly returns of the fixed strategic allocation. It scales all
+strategic weights together and sends the released capital to the hedge. Its
+existing rounding rule keeps the nearest 10 percentage points of exposure,
+with half steps rounded up. A raw 85% exposure becomes 90%. The signal history
+reports `raw_alpha` and rounded `alpha`. `destination=hedge` is the only
+redistribution setting for Portfolio TV.
+
+**Per-Asset TV** (`tv_mode=per_asset`) calculates downside individually for each
+strategic asset using the same target and lookback. It retains
+`strategic_weight * min(1, target / downside)` without exposure rounding and
+recomputes from the strategic allocation every month. `asset_signals` reports
+each strategic asset's downside and exposure coefficient `alpha` before
+redistribution. The hedge sleeve follows its configured weights.
+
+- **Hedge Portfolio** (`destination=hedge`, the default) sends all released
+  capital to the hedge. Eligible strategic assets keep their starting weights.
+- **Remaining Assets** (`destination=remaining`) allocates released capital
+  in proportion to the original strategic weights of assets whose downside is
+  at or below the target. With no eligible strategic weight it uses the hedge.
+
+Calendar or threshold rules apply when target weights stay the same. At month
+end, the self-financing simulator combines the strategic and hedge weights of
+overlapping instruments and executes one set of net trades. The same execution
+handles a simultaneous tax close and rebalance, including commissions and
+annual net realized capital gains using average cost basis.
+
+Per-Asset TV controls asset exposures. Total portfolio volatility still depends
+on asset volatilities, correlations and the final allocation. The downside
+target offers no guaranteed limit on future volatility. Remaining Assets can
+concentrate capital in assets with low recent downside, which can still realize
+high future volatility. The hedge portfolio also contributes investment risk.
 
 Results retain original metrics. `portfolio_controls` contains baseline and
 controlled paths, costs, weights and signals. CV adds separate per-validation
 comparisons, with signals restarted within each fold. Bootstrap uses the exact
 existing sampled indices and returns all comparisons as
-`portfolio_control_samples`. Bootstrap retains its original training and paired
+`portfolio_control_samples`. Joined Bootstrap Validation carries holdings and
+the lookback history across every fold boundary. Bootstrap retains its original training and paired
 comparison definitions. CV with controls enabled uses the controlled Validation
 path as the user comparator. Its My Portfolio objective and paired optimizer
-use the controlled Train path's realized annual volatility after fees as their
+use the controlled Train path's realized annual volatility after fees and taxes as their
 risk budget, with warm-up restarted within that Train interval. Validation
 observations never enter that budget. An unattainably low budget is reported
 as `risk_infeasible`, not replaced by another objective. Reference fingerprints include the
@@ -58,8 +89,7 @@ The control signal is a month-end target change, not an intramonth stop. It
 does not guarantee a volatility cap or future improvement. Execution occurs
 once on the aggregate target, with the existing annual/calendar/threshold rule
 applied to the permitted allocation. No terminal trade is made without a
-following observation. All 21 current rebalancing rules remain available;
-their API strategy records also include separate control comparisons.
+following observation.
 
 ## Requests and output
 
@@ -81,15 +111,20 @@ their API strategy records also include separate control comparisons.
 }
 ```
 
-Use this with the existing Frontier, CV, Bootstrap or Rebalancing Optimization
-job endpoints. Preview also performs hedge alignment and reports shortening.
-For downside mode replace the control object with:
+Use the trend request with Frontier, CV or Bootstrap. Rebalancing Optimization
+supports passive portfolios and both TV modes. Preview performs hedge alignment
+and reports any shortening. For Per-Asset TV use this control object:
 
 ```json
 {
   "mode": "downside_vol",
   "hedge_weights": {"BIL_REFERENCE": 1.0},
-  "downside_vol": {"target_annual": 0.09, "lookback_months": 12}
+  "downside_vol": {
+    "tv_mode": "per_asset",
+    "destination": "remaining",
+    "target_annual": 0.09,
+    "lookback_months": 12
+  }
 }
 ```
 
@@ -100,7 +135,18 @@ CV tables and Bootstrap distribution summaries keep the controlled comparison
 separate from the original trained portfolio comparison. Trade logs disclose
 entries, exits, policy events and aggregate executed asset notionals.
 
-Sensitivity evaluates lookbacks from 1 to 36 months for the whole portfolio and
+TV sensitivity evaluates Portfolio TV and both Per-Asset TV destinations over
+the same data. One sweep varies the common lookback from 1 to 24 months while
+holding the request target fixed. The other varies the common target by factors
+of 0.5, 0.75, 1, 1.25, 1.5 and 2 at the request lookback, respecting the API
+maximum. Historical jobs report full-period statistics with passive and, when
+available, selected Efficient Frontier benchmarks. Bootstrap sensitivity reports
+medians for the original joined Validation scenarios, with passive and optimized
+benchmarks from the same scenarios. Both views offer gross and net CAGR, maximum
+drawdown and realized annual volatility. The sweeps are diagnostics and do not
+select parameter values for the main calculation.
+
+SMA/Momentum sensitivity evaluates lookbacks from 1 to 36 months for the whole portfolio and
 for eligible individual assets. The whole-portfolio run applies the lookback
 to all active rules. It keeps the selected indicators, fees, hedges and weights.
 Gross and Net views use saved scenario statistics.
@@ -110,6 +156,23 @@ Validation paths across all lookbacks. Each simulation warms up once at the
 start of the path. The chart shows density clouds for CAGR against drawdown or
 volatility. The table compares lookbacks on matched generations and marks
 Pareto-efficient periods. See [the Bootstrap methodology](bidirectional-stationary-bootstrap.md).
+
+## Target Volatility benchmark
+
+Run `python -m scripts.benchmark_target_volatility` from the repository root.
+The local benchmark used one numerical thread, 240 synthetic months, four
+strategic assets plus BIL, 0.20% transaction fees and a 15% capital gains tax.
+The three full Bootstrap runs used 100 identical Validation scenarios, four
+folds and the GMV objective with the paired comparison enabled. The sensitivity
+engine evaluated 87 TV settings and one passive benchmark per scenario.
+
+| Run | Elapsed |
+| --- | ---: |
+| Historical sensitivity | 0.034 s |
+| Bootstrap Validation sensitivity, 100 scenarios | 1.078 s |
+| Full Bootstrap, Portfolio TV | 10.650 s |
+| Full Bootstrap, Per-Asset TV → Hedge Portfolio | 16.612 s |
+| Full Bootstrap, Per-Asset TV → Remaining Assets | 18.072 s |
 
 ## Historical verification of the controls implementation
 

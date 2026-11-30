@@ -4,6 +4,7 @@ import type {
   BootstrapControlCache,
   BootstrapTrendSensitivity,
   Catalog,
+  DownsideSensitivity,
   Job,
   Kind,
   Provenance,
@@ -146,6 +147,22 @@ export function runBootstrapTrendSensitivity(
 ) {
   return submitJob<{ trend_sensitivity: BootstrapTrendSensitivity }>(
     "bootstrap-trend-sensitivity",
+    { bootstrap_job_id: bootstrapJobId },
+    onProgress,
+    signal,
+  );
+}
+
+export function runBootstrapDownsideSensitivity(
+  bootstrapJobId: string,
+  onProgress: (job: Job<unknown>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<{
+    downside_sensitivity: DownsideSensitivity;
+    reproducibility: Provenance;
+  }>(
+    "bootstrap-downside-sensitivity",
     { bootstrap_job_id: bootstrapJobId },
     onProgress,
     signal,

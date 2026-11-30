@@ -9,11 +9,11 @@ from app.analytics.optimizer import PortfolioOptimizer
 from app.analytics.portfolio_controls import compare_controls
 
 
-@pytest.mark.parametrize("mode", ["downside_vol", "trend"])
+@pytest.mark.parametrize("mode", ["downside_vol", "per_asset", "trend"])
 @pytest.mark.parametrize("method", ["sample", "ledoit_wolf", "nonlinear", "cv_linear"])
 def test_controlled_train_budget_and_validation_comparator(panel, mode, method):
     config = {
-        "mode": mode,
+        "mode": "downside_vol" if mode == "per_asset" else mode,
         "hedge_weights": {"2": 1},
         "downside_vol": {"target_annual": 0.06, "lookback_months": 3},
         "trend": {
@@ -21,6 +21,8 @@ def test_controlled_train_budget_and_validation_comparator(panel, mode, method):
             "asset_rules": {"1": {"indicator": "momentum", "lookback_months": 3}},
         },
     }
+    if mode == "per_asset":
+        config["downside_vol"].update(tv_mode=mode, destination="hedge")
     user = {"1": 0.6, "2": 0.4}
     p = replace(panel, control_config=config, control_returns=panel.returns)
     result = analyze_cross_validation(

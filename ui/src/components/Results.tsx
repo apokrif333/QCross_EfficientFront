@@ -33,6 +33,7 @@ import PortfolioPathCharts from "./PortfolioPathCharts";
 import PairedComparisonView from "./PairedComparisonView";
 import PairedDifferenceHistogram from "./PairedDifferenceHistogram";
 import BootstrapTrendSensitivity from "./BootstrapTrendSensitivity";
+import DownsideSensitivity from "./DownsideSensitivity";
 
 const AXES = {
   xaxis: { title: { text: "Годовая волатильность" }, tickformat: ".1%" },
@@ -1099,6 +1100,8 @@ export function BootstrapView({
   const [comparePassive, setComparePassive] = useState(false);
   const o = r.objectives[objective] ?? Object.values(r.objectives)[0];
   const controlSamples = r.portfolio_control_samples;
+  const downside =
+    r.reproducibility.api_request?.portfolio_controls?.mode === "downside_vol";
   const canComparePassive =
     o === r.objectives.max_return_at_user_risk && !!controlSamples?.length;
   const showPassive = canComparePassive && comparePassive;
@@ -1250,13 +1253,32 @@ export function BootstrapView({
         <BootstrapPortfolioMetrics result={r} passive />
       )}
       {joined && <BootstrapPortfolioMetrics result={r} objective={o} />}
-      <BootstrapTrendSensitivity
-        key={r.sample_fingerprint}
-        value={r.trend_sensitivity}
-        instruments={instruments}
-        busy={sensitivityBusy}
-        onCalculate={onCalculateSensitivity}
-      />
+      {downside ? (
+        r.downside_sensitivity ? (
+          <DownsideSensitivity
+            key={r.sample_fingerprint}
+            sensitivity={r.downside_sensitivity}
+          />
+        ) : (
+          onCalculateSensitivity && (
+            <button
+              type="button"
+              disabled={sensitivityBusy}
+              onClick={onCalculateSensitivity}
+            >
+              Рассчитать чувствительность Target Volatility
+            </button>
+          )
+        )
+      ) : (
+        <BootstrapTrendSensitivity
+          key={r.sample_fingerprint}
+          value={r.trend_sensitivity}
+          instruments={instruments}
+          busy={sensitivityBusy}
+          onCalculate={onCalculateSensitivity}
+        />
+      )}
       {isTarget ? (
         <>
           <p title="Доля исторических бутстрап-выборок, в которых заданная ожидаемая доходность достижима при выбранных ограничениях. Не является вероятностью будущей доходности.">

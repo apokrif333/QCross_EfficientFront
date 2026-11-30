@@ -190,7 +190,7 @@ def test_bootstrap_synchronizes_risk_free(panel, monkeypatch):
         return actual(values, rf, *args, **kwargs)
 
     monkeypatch.setattr(bootstrap, "differential_moments", spy)
-    output = analyze_bootstrap(p, bootstrap_iterations=3)
+    output = analyze_bootstrap(p, bootstrap_iterations=3, expected_block_length=12)
     from app.analytics.splitting import bootstrap_folds
 
     splits = bootstrap_folds(240, 4, "sample")

@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from collections import deque
 
 import numpy as np
 
@@ -11,12 +12,14 @@ from app.analytics.portfolio_simulator import (
     TARGET_PATH_METRICS,
     TARGET_PATH_RATIO_METRICS,
     TRADING_METRICS,
+    allocation,
     simulate_portfolio,
     simulate_target_paths,
 )
 from app.analytics.provenance import panel_provenance
 
 TREND_LOOKBACKS = range(1, 37)
+DOWNSIDE_STRATEGIES = ("portfolio", "per_asset_hedge", "per_asset_remaining")
 
 
 def _sma_active(window):
@@ -65,6 +68,59 @@ class DownsideTarget:
             "target_downside_volatility": self.target,
         }
         return alpha * self.base + (1 - alpha) * self.hedge
+
+
+def _per_asset_weights(base, hedge, downside, target, destination):
+    eligible = downside <= target
+    alpha = np.divide(target, downside, out=np.ones_like(downside), where=~eligible)
+    desired = base * alpha
+    released = (base * (1 - alpha)).sum(axis=-1, keepdims=True)
+    if destination == "remaining":
+        recipient_weights = base * eligible
+        recipient_total = recipient_weights.sum(axis=-1, keepdims=True)
+        shares = np.divide(
+            recipient_weights,
+            recipient_total,
+            out=np.zeros_like(desired),
+            where=recipient_total > 0,
+        )
+        use_hedge = recipient_total == 0
+        return desired + released * (shares + use_hedge * hedge), alpha, released * use_hedge
+    return desired + released * hedge, alpha, released
+
+
+class PerAssetDownsideTarget:
+    def __init__(self, base, hedge, assets, target, lookback, destination):
+        self.base = allocation(base, len(base))
+        self.hedge = allocation(hedge, len(base))
+        self.assets = [asset for asset, weight in zip(assets, base, strict=True) if weight > 0]
+        self.included = self.base > 0
+        self.target, self.destination = target, destination
+        self.history = deque(maxlen=lookback)
+        self.diagnostics = {}
+
+    def __call__(self, state):
+        self.history.append(np.minimum(state.asset_returns, 0) ** 2)
+        ready = len(self.history) == self.history.maxlen
+        downside = (
+            np.sqrt(12 * np.mean(self.history, axis=0)) if ready else np.zeros_like(self.base)
+        )
+        desired, alpha, hedge = _per_asset_weights(
+            self.base, self.hedge, downside, self.target, self.destination
+        )
+        self.diagnostics = {
+            "alpha": 1 - float(hedge[0]),
+            "hedge_allocation": float(hedge[0]),
+            "warmup": not ready,
+            "target_downside_volatility": self.target,
+            "asset_signals": {
+                asset: {"downside_volatility": float(dv) if ready else None, "alpha": float(a)}
+                for asset, dv, a in zip(
+                    self.assets, downside[self.included], alpha[self.included], strict=True
+                )
+            },
+        }
+        return desired
 
 
 class TrendTarget:
@@ -121,7 +177,7 @@ class TrendTarget:
         return desired
 
 
-def _control_inputs(panel, user_weights, indices=None):
+def control_inputs(panel, user_weights, indices=None):
     if not user_weights or panel.control_returns is None:
         raise AnalyticsError("Portfolio controls require explicit weights and aligned hedge data.")
     frame = panel.control_returns
@@ -148,6 +204,19 @@ def _control_inputs(panel, user_weights, indices=None):
     return values, signal_values, base, hedge, rf, list(frame.columns)
 
 
+def control_target(config, base, hedge, assets):
+    if config["mode"] == "downside_vol":
+        params = config["downside_vol"]
+        target, lookback = params["target_annual"], params["lookback_months"]
+        if params.get("tv_mode", "portfolio") == "per_asset":
+            return PerAssetDownsideTarget(
+                base, hedge, assets, target, lookback, params.get("destination", "hedge")
+            )
+        return DownsideTarget(base, hedge, target, lookback)
+    params = config["trend"]
+    return TrendTarget(base, hedge, assets, params["asset_rules"], params["destination"])
+
+
 def compare_controls(
     panel,
     user_weights,
@@ -162,7 +231,7 @@ def compare_controls(
 ):
     if panel.control_config.get("mode", "none") == "none":
         return None
-    values, signal_values, base, hedge, rf, assets = _control_inputs(panel, user_weights, indices)
+    values, signal_values, base, hedge, rf, assets = control_inputs(panel, user_weights, indices)
     if sampled_risk_free is not None:
         rf = sampled_risk_free
     settings = {
@@ -170,12 +239,7 @@ def compare_controls(
         "record_history": record_history,
         "policy": policy,
     }
-    if panel.control_config["mode"] == "downside_vol":
-        params = panel.control_config["downside_vol"]
-        provider = DownsideTarget(base, hedge, params["target_annual"], params["lookback_months"])
-    else:
-        params = panel.control_config["trend"]
-        provider = TrendTarget(base, hedge, assets, params["asset_rules"], params["destination"])
+    provider = control_target(panel.control_config, base, hedge, assets)
     baseline = simulate_portfolio(values, base, rf, **settings)
     controlled = simulate_portfolio(
         values, base, rf, target_provider=provider, signal_returns=signal_values, **settings
@@ -234,6 +298,158 @@ def has_enabled_trend_rules(panel, user_weights):
     )
 
 
+def downside_target_paths(signal_paths, base, hedge, candidates):
+    """Build month-end targets for all settings on the same nominal paths."""
+    squared = np.minimum(signal_paths, 0) ** 2
+    portfolio_squared = np.minimum(signal_paths @ base, 0) ** 2
+    paths = np.broadcast_to(base, (*signal_paths.shape[:-1], len(candidates), len(base))).copy()
+    for lookback in {lookback for _, _, lookback in candidates if lookback is not None}:
+        if lookback > len(signal_paths):
+            continue
+        asset_downside = np.sqrt(
+            12 * np.lib.stride_tricks.sliding_window_view(squared, lookback, axis=0).mean(-1)
+        )
+        portfolio_downside = np.sqrt(
+            12
+            * np.lib.stride_tricks.sliding_window_view(portfolio_squared, lookback, axis=0).mean(-1)
+        )
+        for i, (strategy, target, period) in enumerate(candidates):
+            if period != lookback:
+                continue
+            if strategy == "portfolio":
+                raw = np.divide(
+                    target,
+                    portfolio_downside,
+                    out=np.ones_like(portfolio_downside),
+                    where=portfolio_downside > target,
+                )
+                steps = DownsideTarget.EXPOSURE_STEPS
+                alpha = (np.floor(raw * steps + 0.5 + 1e-12) / steps)[..., None]
+                desired = alpha * base + (1 - alpha) * hedge
+            else:
+                destination = "remaining" if strategy == "per_asset_remaining" else "hedge"
+                desired, _, _ = _per_asset_weights(base, hedge, asset_downside, target, destination)
+            paths[lookback - 1 :, ..., i, :] = desired
+    return paths
+
+
+def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=None):
+    """Sweep shared controls, varying one parameter at a time around the request."""
+    values, signal_values, base, hedge, _, _ = control_inputs(panel, user_weights)
+    params = panel.control_config["downside_vol"]
+    target, lookback = params["target_annual"], params["lookback_months"]
+    levels = sorted({min(10.0, target * scale) for scale in (0.5, 0.75, 1, 1.25, 1.5, 2)})
+    parameters = [(target, period) for period in range(1, 25)]
+    parameters.extend((level, lookback) for level in levels if level > 0 and level != target)
+    candidates = [("passive", None, None)] + [
+        (strategy, level, period)
+        for strategy in DOWNSIDE_STRATEGIES
+        for level, period in parameters
+    ]
+    synthetic = sample_indices is not None
+    indices = np.asarray(sample_indices) if synthetic else np.arange(len(values))[None, :]
+    fingerprint = hashlib.sha256(indices.astype("<i8").tobytes()).hexdigest() if synthetic else None
+    summaries = []
+    batch_size = max(1, min(64, 1_000_000 // (indices.shape[1] * len(candidates) * len(base))))
+    for start in range(0, len(indices), batch_size):
+        batch = indices[start : start + batch_size]
+        paths = values[batch].swapaxes(0, 1)
+        signals = paths if signal_values is values else signal_values[batch].swapaxes(0, 1)
+        targets = downside_target_paths(signals, base, hedge, candidates)
+        settings = dict(panel.path_options(batch if synthetic else None, synthetic=synthetic))
+        if "inflation_factors" in settings:
+            factors = settings["inflation_factors"]
+            settings["inflation_factors"] = (
+                factors.reshape(len(values), 1, 1, 1)
+                if not synthetic
+                else (factors.T[..., None, None])
+            )
+        metrics = simulate_target_paths(paths[..., None, :], base, targets, **settings)
+        summaries.append(np.stack(metrics, axis=-1))
+    samples = np.concatenate(summaries, axis=0)
+
+    def stats(row):
+        def median(key):
+            series = row[:, TARGET_PATH_METRICS.index(key)]
+            finite = series[np.isfinite(series)]
+            return float(np.median(finite)) if len(finite) else None
+
+        return {
+            side: {
+                "cagr": median(f"{side}_cagr"),
+                "drawdown": median(f"{side}_drawdown"),
+                "volatility": median(f"{side}_volatility"),
+            }
+            for side in ("net", "gross")
+        }
+
+    return {
+        "scope": "bootstrap_validation" if synthetic else "historical",
+        "iterations": len(indices),
+        "validation_sample_fingerprint": fingerprint,
+        "target_annual": target,
+        "lookback_months": lookback,
+        "passive": stats(samples[:, 0]),
+        "optimized": optimized,
+        "points": [
+            {
+                "strategy": strategy,
+                "target_annual": target,
+                "lookback_months": period,
+                **stats(samples[:, i]),
+            }
+            for i, (strategy, target, period) in enumerate(candidates[1:], 1)
+        ],
+    }
+
+
+def analyze_bootstrap_downside_sensitivity(panel, *, user_weights, _sample_indices, optimized):
+    return {
+        "downside_sensitivity": downside_sensitivity(
+            panel, user_weights, sample_indices=_sample_indices, optimized=optimized
+        ),
+        "reproducibility": panel_provenance(panel),
+    }
+
+
+def downside_bootstrap_benchmark(result, objective):
+    objectives = result["objectives"]
+    objective = objective if objective in objectives else next(iter(objectives))
+    benchmark = objectives[objective]
+    keys = {
+        "cagr": "annualized_cagr",
+        "drawdown": "maximum_drawdown",
+        "volatility": "annualized_volatility",
+    }
+    return {
+        "objective": objective,
+        **{
+            side: {key: benchmark[field][metric]["median"] for key, metric in keys.items()}
+            for side, field in (("net", "distributions"), ("gross", "gross_distributions"))
+        },
+    }
+
+
+def _historical_downside_benchmark(result):
+    portfolio = result.get("selected_portfolio") or result.get("original") or {}
+    metrics = portfolio.get("metrics")
+    if metrics is None:
+        return None
+    gross = metrics["gross_historical_metrics"]
+    return {
+        "net": {
+            "cagr": metrics["historical_cagr"],
+            "drawdown": metrics["historical_max_drawdown"],
+            "volatility": metrics["historical_volatility"],
+        },
+        "gross": {
+            "cagr": gross["annualized_cagr"],
+            "drawdown": gross["maximum_drawdown"],
+            "volatility": gross["annualized_volatility"],
+        },
+    }
+
+
 def analyze_bootstrap_trend_sensitivity(panel, *, user_weights, _sample_indices):
     """Compare common lookbacks on the original Bootstrap draws."""
     if not has_enabled_trend_rules(panel, user_weights):
@@ -244,7 +460,7 @@ def analyze_bootstrap_trend_sensitivity(panel, *, user_weights, _sample_indices)
         fingerprint.update(indices.astype("<i8").tobytes())
     trend = panel.control_config["trend"]
     rules = _enabled_trend_rules(trend["asset_rules"], user_weights)
-    values, signal_values, base, hedge, rf, assets = _control_inputs(panel, user_weights)
+    values, signal_values, base, hedge, rf, assets = control_inputs(panel, user_weights)
     asset_columns = {asset: assets.index(asset) for asset in rules}
     portfolios = {None: base}
     for asset, column in asset_columns.items():
@@ -302,7 +518,7 @@ def analyze_bootstrap_trend_sensitivity(panel, *, user_weights, _sample_indices)
 
 
 def _trend_sensitivity(panel, user_weights, configured_path):
-    values, signal_values, base, hedge, rf, assets = _control_inputs(panel, user_weights)
+    values, signal_values, base, hedge, rf, assets = control_inputs(panel, user_weights)
     trend = panel.control_config["trend"]
     rules = trend["asset_rules"]
     enabled_rules = _enabled_trend_rules(rules, user_weights)
@@ -350,7 +566,7 @@ def analyze_asset_trend_sensitivity(
     capital_gains_tax_rate: float = 0.0,
 ) -> dict:
     """Run a separate 100% allocation sweep for each enabled original asset."""
-    values, signal_values, _, hedge, rf, assets = _control_inputs(panel, user_weights)
+    values, signal_values, _, hedge, rf, assets = control_inputs(panel, user_weights)
     trend = panel.control_config["trend"]
     rules = _enabled_trend_rules(trend["asset_rules"], user_weights)
     if not rules:
@@ -442,6 +658,10 @@ def attach_control_results(panel, result, user_weights):
         result["portfolio_controls"] = controls
     controls["months"] = [str(m) for m in panel.returns.index]
     controls["source_metadata"] = panel.control_metadata
+    if panel.control_config["mode"] == "downside_vol":
+        controls["downside_sensitivity"] = downside_sensitivity(
+            panel, user_weights, optimized=_historical_downside_benchmark(result)
+        )
     if (
         panel.control_config["mode"] == "trend"
         and result.get("methodology") != "stationary_bootstrap"

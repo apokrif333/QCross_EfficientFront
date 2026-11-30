@@ -350,14 +350,16 @@ reasons and excluded frontier samples. Control failures do not change frontier s
 The shared-risk-aversion curve remains model-based. Legacy results without the mode
 field retain their existing passive markers; rerun to calculate controlled markers.
 
-Stationary Bootstrap retains joined Validation indices for its separate Trend
-Sensitivity job. Resampled Frontier uses full-panel draws and keeps its existing
+Stationary Bootstrap retains joined Validation indices for separate Trend and
+Target Volatility sensitivity jobs. `POST /api/v1/analytics/bootstrap-downside-sensitivity`
+accepts `{"bootstrap_job_id":"…"}` from a completed TV Bootstrap job and returns
+`downside_sensitivity` with the Validation fingerprint, scenario count, parameter
+points and benchmarks. Historical TV results include `portfolio_controls.downside_sensitivity`.
+Resampled Frontier uses full-panel draws and keeps its existing
 curve construction. A legacy `bootstrap_control_cache` is eligible for reuse by
 Resampled Frontier only when the data, settings and draw hashes match.
 Resampled diagnostics include `cache_status`, `reused_samples`, and
 `computed_samples`. See [the methodology version and replay recipe](bidirectional-stationary-bootstrap.md).
 
-`POST /api/v1/analytics/rebalancing-optimization` requires
-`portfolio_controls.mode = "none"` (the default). Active `downside_vol` or `trend`
-controls return HTTP 422 before a job is submitted. Select the passive portfolio
-mode to compare rebalancing rules.
+`POST /api/v1/analytics/rebalancing-optimization` accepts `portfolio_controls.mode`
+of `none` or `downside_vol`. The `trend` mode returns HTTP 422 before job submission.

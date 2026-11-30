@@ -17,6 +17,11 @@ def load_control_panel(session, panel, config):
     if config["mode"] == "none":
         return panel
     config = deepcopy(config)
+    downside = config.get("downside_vol")
+    if downside and downside.get("tv_mode") == "portfolio":
+        # Preserve the reference identity of legacy Portfolio TV requests.
+        downside.pop("tv_mode")
+        downside.pop("destination", None)
     bil = None
     if "BIL_REFERENCE" in config["hedge_weights"]:
         try:

@@ -18,6 +18,7 @@ import {
   fetchCatalog,
   requestJson,
   runAssetTrendSensitivity,
+  runBootstrapDownsideSensitivity,
   runBootstrapTrendSensitivity,
   runJob,
 } from "./lib/api";
@@ -229,7 +230,7 @@ export default function App() {
       : undefined;
   const rebalancingBlocked =
     tab === "Rebalancing Optimization" &&
-    (request.portfolio_controls?.mode ?? "none") !== "none";
+    request.portfolio_controls?.mode === "trend";
   const visible =
     tab === "Bootstrap Calibration"
       ? undefined
@@ -344,7 +345,11 @@ export default function App() {
       kind,
       body,
       (job) => {
-        if (job.bootstrap_trend_sensitivity_available) sourceJobId = job.job_id;
+        if (
+          job.bootstrap_trend_sensitivity_available ||
+          job.bootstrap_downside_sensitivity_available
+        )
+          sourceJobId = job.job_id;
         setProgress(job);
       },
       signal,
@@ -415,7 +420,34 @@ export default function App() {
     );
     return next;
   }
-  async function calculateTrendSensitivity(
+  async function addBootstrapDownsideSensitivity(
+    calculation: Calculation,
+    jobId: string,
+    signal: AbortSignal,
+  ): Promise<Calculation> {
+    const { downside_sensitivity, reproducibility } =
+      await runBootstrapDownsideSensitivity(jobId, setProgress, signal);
+    const result = calculation.result as BootstrapResult;
+    if (
+      result.validation_sample_fingerprint !==
+        downside_sensitivity.validation_sample_fingerprint ||
+      result.reproducibility.reference_panel_sha256 !==
+        reproducibility.reference_panel_sha256 ||
+      result.reproducibility.tax_methodology !== reproducibility.tax_methodology
+    )
+      throw new Error(
+        "Исходные данные Bootstrap и анализа чувствительности TV различаются.",
+      );
+    const next = {
+      ...calculation,
+      result: { ...result, downside_sensitivity },
+    };
+    setCalculations((records) =>
+      records.map((record) => (record.id === next.id ? next : record)),
+    );
+    return next;
+  }
+  async function calculateControlSensitivity(
     calculation: Calculation,
     bootstrapJobId?: string,
   ) {
@@ -424,13 +456,20 @@ export default function App() {
     setProgress(null);
     const abort = new AbortController();
     controller.current = abort;
+    const tv = calculation.request.portfolio_controls?.mode === "downside_vol";
     setBusy(
       bootstrapJobId
-        ? "Чувствительность SMA/Momentum · Bootstrap"
+        ? `Чувствительность ${tv ? "Target Volatility" : "SMA/Momentum"} · Bootstrap`
         : "Чувствительность SMA/Momentum по активам",
     );
     try {
-      if (bootstrapJobId) {
+      if (bootstrapJobId && tv) {
+        await addBootstrapDownsideSensitivity(
+          calculation,
+          bootstrapJobId,
+          abort.signal,
+        );
+      } else if (bootstrapJobId) {
         const { trend_sensitivity } = await runBootstrapTrendSensitivity(
           bootstrapJobId,
           setProgress,
@@ -578,6 +617,22 @@ export default function App() {
         );
         if (Object.keys(original.result.asset_trend_sensitivity ?? {}).length)
           next = await addTrendSensitivity(next, abort.signal);
+        if (
+          original.kind === "bootstrap" &&
+          (original.result as BootstrapResult).downside_sensitivity
+        ) {
+          const source =
+            bootstrapSources.current[next.request.covariance_method];
+          if (!source || source.calculationId !== next.id)
+            throw new Error(
+              "Повторный расчёт Bootstrap не сохранил выборки для чувствительности TV.",
+            );
+          next = await addBootstrapDownsideSensitivity(
+            next,
+            source.jobId,
+            abort.signal,
+          );
+        }
         const comparison = compareCalculations(original, next, absTol, relTol);
         setComparisons((prev) => [
           ...prev,
@@ -945,7 +1000,7 @@ export default function App() {
                     onCalculateSensitivity={
                       bootstrapJobId
                         ? () =>
-                            void calculateTrendSensitivity(
+                            void calculateControlSensitivity(
                               bootstrap,
                               bootstrapJobId,
                             )
@@ -984,10 +1039,10 @@ export default function App() {
             )}
             {tab === "Rebalancing Optimization" && (
               <p className="hint">
-                Оптимизация ребалансировки доступна только для пассивного
-                портфеля.
+                Оптимизация ребалансировки доступна для пассивного портфеля и
+                Target Volatility.
                 {rebalancingBlocked &&
-                  " Для расчёта выберите режим «Без управления»."}
+                  " Для расчёта выберите режим «Без управления» или Target Volatility."}
               </p>
             )}
             {tab === "Rebalancing Optimization" &&
@@ -1159,7 +1214,7 @@ export default function App() {
                 sensitivityBusy={!!busy}
                 onCalculateSensitivity={
                   mode === "live" && visible.kind !== "bootstrap"
-                    ? () => void calculateTrendSensitivity(visible)
+                    ? () => void calculateControlSensitivity(visible)
                     : undefined
                 }
               />

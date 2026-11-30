@@ -6,6 +6,7 @@ import numpy as np
 
 from app.analytics.constraints import build_constraints, user_allocation
 from app.analytics.models import AnalyticsError
+from app.analytics.portfolio_controls import control_inputs, control_target
 from app.analytics.portfolio_simulator import CalendarPolicy, ThresholdPolicy, simulate_portfolio
 from app.analytics.provenance import panel_provenance, reproducible
 
@@ -34,10 +35,10 @@ def analyze_rebalancing(
     group_constraints=None,
     **options,
 ):
-    if panel.control_config.get("mode", "none") != "none":
+    mode = panel.control_config.get("mode", "none")
+    if mode == "trend":
         raise AnalyticsError(
-            "Rebalancing optimization is available only for passive portfolios. "
-            "Set portfolio_controls.mode='none'."
+            "Rebalancing optimization supports passive portfolios and Target Volatility."
         )
     started = time.perf_counter()
     panel.simulation_options = {
@@ -60,6 +61,9 @@ def analyze_rebalancing(
         else np.full(len(panel.values), (1 + risk_free_rate) ** (1 / 12) - 1)
     )
     months = [str(m) for m in panel.returns.index]
+    values, signal_values, assets = panel.values, None, panel.assets
+    if mode == "downside_vol":
+        values, signal_values, weights, hedge, _, assets = control_inputs(panel, user_weights)
     strategies = []
     policies = [
         (f"calendar_{interval}", label, CalendarPolicy(interval), interval, None)
@@ -76,8 +80,21 @@ def analyze_rebalancing(
         for threshold in THRESHOLDS
     ]
     for strategy_id, label, policy, interval, threshold in policies:
+        if mode == "downside_vol" and strategy_id == "calendar_None":
+            label = "Только сигналы TV"
+        provider = (
+            control_target(panel.control_config, weights, hedge, assets)
+            if mode == "downside_vol"
+            else None
+        )
         result = simulate_portfolio(
-            panel.values, weights, rf, policy=policy, **panel.path_options()
+            values,
+            weights,
+            rf,
+            policy=policy,
+            target_provider=provider,
+            signal_returns=signal_values,
+            **panel.path_options(),
         )
         for event in result["events"]:
             event["date"] = months[max(0, event["month_index"])]
@@ -86,8 +103,8 @@ def analyze_rebalancing(
                 if event["month_index"] < 0
                 else "month_end_after_returns"
             )
-            event["triggering_assets"] = [panel.assets[i] for i in event["triggering_assets"]]
-            event["trades"] = dict(zip(panel.assets, event["trades"], strict=True))
+            event["triggering_assets"] = [assets[i] for i in event["triggering_assets"]]
+            event["trades"] = dict(zip(assets, event["trades"], strict=True))
         strategies.append(
             {
                 "id": strategy_id,
@@ -103,7 +120,7 @@ def analyze_rebalancing(
     )
     return {
         "status": "complete",
-        "assets": panel.assets,
+        "assets": assets,
         "currency": "USD",
         "return_basis": panel.return_basis,
         "risk_free_source": panel.risk_free_source,
@@ -111,7 +128,7 @@ def analyze_rebalancing(
         "reference_metadata": panel.reference_metadata,
         "period": {"start": months[0], "end": months[-1], "observations": len(months)},
         "months": months,
-        "user_weights": dict(zip(panel.assets, weights.tolist(), strict=True)),
+        "user_weights": dict(zip(assets, weights.tolist(), strict=True)),
         "transaction_fee_rate": transaction_fee_rate,
         "capital_gains_tax_rate": capital_gains_tax_rate,
         "strategies": strategies,

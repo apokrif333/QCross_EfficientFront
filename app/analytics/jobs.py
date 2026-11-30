@@ -27,6 +27,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
     from app.analytics.frontier import analyze_frontier
     from app.analytics.portfolio_controls import (
         analyze_asset_trend_sensitivity,
+        analyze_bootstrap_downside_sensitivity,
         analyze_bootstrap_trend_sensitivity,
         has_enabled_trend_rules,
     )
@@ -42,6 +43,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         "rebalancing-optimization": analyze_rebalancing,
         "asset-trend-sensitivity": analyze_asset_trend_sensitivity,
         "bootstrap-trend-sensitivity": analyze_bootstrap_trend_sensitivity,
+        "bootstrap-downside-sensitivity": analyze_bootstrap_downside_sensitivity,
         "bootstrap-calibration": analyze_calibration,
         "bootstrap-calibration-holdout": analyze_calibration,
     }
@@ -56,12 +58,15 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
 
         if kind in CALIBRATION_KINDS:
             options["_report_progress"] = report_progress
-        bootstrap_trend_source = None
+        bootstrap_control_source = None
         user_weights = options.get("user_weights")
-        if kind == "bootstrap" and has_enabled_trend_rules(panel, user_weights):
+        if kind == "bootstrap" and (
+            panel.control_config.get("mode") == "downside_vol"
+            or has_enabled_trend_rules(panel, user_weights)
+        ):
             sample_indices = []
             options["_sample_indices"] = sample_indices
-            bootstrap_trend_source = (panel, user_weights, sample_indices)
+            bootstrap_control_source = (panel, user_weights, sample_indices)
         with threadpool_limits(limits=1):
             result = handlers[kind](panel, **options)
         calibration_details = None
@@ -81,7 +86,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         connection.send(
             {
                 "result": result,
-                "bootstrap_trend_source": bootstrap_trend_source,
+                "bootstrap_control_source": bootstrap_control_source,
                 "calibration_details": calibration_details,
             }
         )
@@ -104,7 +109,7 @@ class _Job:
     error: str | None = None
     progress: dict | None = None
     finished: float | None = None
-    bootstrap_trend_source: tuple[Any, dict, list] | None = None
+    bootstrap_control_source: tuple[Any, dict, list] | None = None
     calibration_source: tuple[Any, dict] | None = None
     calibration_details: dict | None = None
     calibration_holdout_job_id: str | None = None
@@ -151,7 +156,7 @@ class AnalyticsJobs:
                     job.progress = payload["progress"]
                     continue
                 job.result, job.error = payload.get("result"), payload.get("error")
-                job.bootstrap_trend_source = payload.get("bootstrap_trend_source")
+                job.bootstrap_control_source = payload.get("bootstrap_control_source")
                 job.calibration_details = payload.get("calibration_details")
                 job.status = "failed" if job.error else "completed"
                 if job.status == "completed":
@@ -291,29 +296,40 @@ class AnalyticsJobs:
                 self._finish(job)
             return self._read(job)
 
-    def submit_bootstrap_trend_sensitivity(self, job_id: str) -> dict:
+    def submit_bootstrap_sensitivity(self, job_id: str, *, mode: str) -> dict:
         with self.lock:
             self.refresh()
             job = self.jobs.get(job_id)
             if job is None:
                 raise LookupError("Исходный расчёт Bootstrap истёк. Выполните его снова.")
-            if job.bootstrap_trend_source is None:
-                raise ValueError(
-                    "Нужен завершённый расчёт Bootstrap с активными правилами SMA/Momentum."
+            source = job.bootstrap_control_source
+            if source is None or source[0].control_config["mode"] != mode:
+                raise ValueError("Нужен завершённый расчёт Bootstrap с выбранным управлением.")
+            panel, weights, sample_indices = source
+            api_request = job.result["reproducibility"]["api_request"]
+            options = {
+                "user_weights": weights,
+                "_sample_indices": sample_indices,
+                "_api_request": api_request,
+            }
+            kind = "bootstrap-trend-sensitivity"
+            if mode == "downside_vol":
+                from app.analytics.portfolio_controls import downside_bootstrap_benchmark
+
+                kind = "bootstrap-downside-sensitivity"
+                options["optimized"] = downside_bootstrap_benchmark(
+                    job.result, (api_request or {}).get("objective")
                 )
-            panel, weights, sample_indices = job.bootstrap_trend_source
             return self.submit(
                 panel,
-                "bootstrap-trend-sensitivity",
-                {
-                    "user_weights": weights,
-                    "_sample_indices": sample_indices,
-                    "_api_request": job.result["reproducibility"]["api_request"],
-                },
+                kind,
+                options,
             )
 
     def _read(self, job: _Job, *, include_result: bool = False) -> dict:
         base = f"/api/v1/analytics/jobs/{job.job_id}"
+        source = job.bootstrap_control_source
+        control_mode = source[0].control_config["mode"] if source else None
         result = {
             "job_id": job.job_id,
             "kind": job.kind,
@@ -325,7 +341,8 @@ class AnalyticsJobs:
             "result_url": f"{base}/result",
             "error": job.error,
             "progress": job.progress,
-            "bootstrap_trend_sensitivity_available": job.bootstrap_trend_source is not None,
+            "bootstrap_trend_sensitivity_available": control_mode == "trend",
+            "bootstrap_downside_sensitivity_available": control_mode == "downside_vol",
         }
         if include_result:
             result["result"] = job.result

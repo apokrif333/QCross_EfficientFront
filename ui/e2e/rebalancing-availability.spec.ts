@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 test.setTimeout(45000);
 test.use({ actionTimeout: 10000 });
 
-test("rebalancing is available only without portfolio controls", async ({
+test("rebalancing supports passive portfolios and both TV modes", async ({
   page,
 }) => {
   const manifest = JSON.parse(
@@ -33,7 +33,7 @@ test("rebalancing is available only without portfolio controls", async ({
   });
   await expect(
     page.getByText(
-      "Оптимизация ребалансировки доступна только для пассивного портфеля.",
+      "Оптимизация ребалансировки доступна для пассивного портфеля и Target Volatility.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -41,16 +41,20 @@ test("rebalancing is available only without portfolio controls", async ({
   const mode = page
     .getByRole("region", { name: "Управление портфелем" })
     .getByRole("combobox", { name: "Режим", exact: true });
-  for (const value of ["downside_vol", "trend"]) {
-    await mode.selectOption(value);
-    await expect(calculate).toBeDisabled();
-    await expect(
-      page.getByText(/Для расчёта выберите режим «Без управления»/),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("table", { name: "Сравнение правил ребалансировки" }),
-    ).toHaveCount(0);
-  }
+  await mode.selectOption("downside_vol");
+  const tv = page.getByRole("combobox", { name: "Режим TV" });
+  await expect(tv).toHaveValue("portfolio");
+  await expect(calculate).toBeEnabled();
+  await tv.selectOption("per_asset");
+  await page
+    .getByRole("combobox", { name: "Перераспределение капитала" })
+    .selectOption("remaining");
+  await expect(calculate).toBeEnabled();
+  await mode.selectOption("trend");
+  await expect(calculate).toBeDisabled();
+  await expect(
+    page.getByText(/Для расчёта выберите режим «Без управления»/),
+  ).toBeVisible();
   await mode.selectOption("none");
   await expect(calculate).toBeEnabled();
 });

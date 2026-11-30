@@ -124,17 +124,16 @@ def test_missing_bil_is_not_replaced_by_a_fixed_rate(panel):
         )
 
 
-@pytest.mark.parametrize("mode", ["downside_vol", "trend"])
-def test_rebalancing_rejects_controls_in_engine_and_api(panel, settings, mode):
+def test_rebalancing_rejects_trend_controls_in_engine_and_api(panel, settings):
     from dataclasses import replace
 
     config = {
-        "mode": mode,
+        "mode": "trend",
         "hedge_weights": {"2": 1},
         "downside_vol": {"target_annual": 0.06, "lookback_months": 1},
         "trend": {"destination": "hedge", "asset_rules": {}},
     }
-    with pytest.raises(AnalyticsError, match="only for passive portfolios"):
+    with pytest.raises(AnalyticsError, match="passive portfolios and Target Volatility"):
         analyze_rebalancing(
             replace(panel, control_config=config), user_weights={"1": 0.6, "2": 0.4}
         )
@@ -148,7 +147,7 @@ def test_rebalancing_rejects_controls_in_engine_and_api(panel, settings, mode):
             },
         )
         assert response.status_code == 422
-        assert "only for passive portfolios" in response.text
+        assert "passive portfolios and Target Volatility" in response.text
         assert not client.app.state.analytics_jobs.jobs
 
 

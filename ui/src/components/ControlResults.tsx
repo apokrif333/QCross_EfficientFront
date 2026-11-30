@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Plot from "./Plot";
+import DownsideSensitivity from "./DownsideSensitivity";
 import HistoricalTrendTable from "./HistoricalTrendTable";
 import { hasCompleteAssetTrendMetrics } from "../lib/validation";
 import PortfolioPathCharts from "./PortfolioPathCharts";
@@ -108,6 +109,7 @@ export default function ControlResults({
   if (!c) return null;
   const taxed = !!result.simulation_settings?.capital_gains_tax_rate;
   const side = gross ? "gross" : "net";
+  const tv = c.config.downside_vol;
   const annualized = c.baseline.annualized_commissions != null;
   const costKeys = Object.keys(costLabels).filter(
     (key) =>
@@ -268,7 +270,49 @@ export default function ControlResults({
           }))}
         layout={{ yaxis: { tickformat: ".0%" } }}
       />
-      {c.config.mode === "downside_vol" && (
+      {c.config.mode === "downside_vol" && tv?.tv_mode === "per_asset" && (
+        <>
+          <p className="hint">
+            Per-Asset TV ·{" "}
+            {tv.destination === "remaining"
+              ? "Remaining Assets"
+              : "Hedge Portfolio"}{" "}
+            · {tv.lookback_months} мес. Экспозиция рассчитывается от
+            стратегического веса каждого актива для следующего месяца.
+          </p>
+          <Plot
+            title="Нисходящая волатильность по активам"
+            data={[
+              ...Object.keys(
+                c.controlled.signal_history[0]?.asset_signals ?? {},
+              ).map((asset) => ({
+                type: "scatter" as const,
+                mode: "lines" as const,
+                name: name(asset),
+                x: c.months,
+                y: c.controlled.signal_history.map(
+                  (s: any) => s.asset_signals?.[asset]?.downside_volatility,
+                ),
+                customdata: c.controlled.signal_history.map(
+                  (s: any) => s.asset_signals?.[asset]?.alpha,
+                ),
+                hovertemplate:
+                  "%{y:.2%}<br>Коэффициент экспозиции: %{customdata:.2%}<extra>%{fullData.name}</extra>",
+              })),
+              {
+                type: "scatter",
+                mode: "lines",
+                name: "Цель",
+                x: c.months,
+                y: c.months.map(() => tv.target_annual),
+                line: { dash: "dot" },
+              },
+            ]}
+            layout={{ yaxis: { tickformat: ".0%" } }}
+          />
+        </>
+      )}
+      {c.config.mode === "downside_vol" && tv?.tv_mode !== "per_asset" && (
         <>
           <p className="hint">
             Нисходящая волатильность годовая: рассчитана по последним{" "}
@@ -303,6 +347,9 @@ export default function ControlResults({
         }))}
         layout={{ yaxis: { tickformat: ".0%" } }}
       />
+      {c.downside_sensitivity && (
+        <DownsideSensitivity sensitivity={c.downside_sensitivity} side={side} />
+      )}
       {c.config.mode === "trend" && (
         <Plot
           title="SMA/Momentum: активные сигналы"

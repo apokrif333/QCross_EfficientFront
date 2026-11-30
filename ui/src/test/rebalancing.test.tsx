@@ -21,7 +21,7 @@ vi.mock("../components/Plot", () => ({
 }));
 const result = rebalancingFixture();
 it.each(["downside_vol", "trend"])(
-  "blocks new %s requests but reads historical snapshots",
+  "accepts TV requests and reads historical %s snapshots",
   (mode) => {
     const request = {
       ...result.reproducibility.api_request!,
@@ -35,11 +35,11 @@ it.each(["downside_vol", "trend"])(
     const parsed = requestSchemaFor("rebalancing-optimization").safeParse(
       request,
     );
-    expect(parsed.success).toBe(false);
+    expect(parsed.success).toBe(mode === "downside_vol");
     if (!parsed.success)
       expect(
         parsed.error.issues.some((i) =>
-          i.message.includes("только для пассивного"),
+          i.message.includes("пассивного портфеля и Target Volatility"),
         ),
       ).toBe(true);
     const historical = structuredClone(result);

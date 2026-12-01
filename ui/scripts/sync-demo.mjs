@@ -16,6 +16,9 @@ for (const [kind, file] of [
   ["cross-validation", "cross-validation.json"],
   ["bootstrap", "bootstrap.json"],
   ["resampled-frontier", "resampled-frontier.json"],
+  ["frontier", "frontier-trend-tv.json"],
+  ["cross-validation", "cross-validation-trend-tv.json"],
+  ["bootstrap", "bootstrap-trend-tv.json"],
 ]) {
   const text = await readFile(new URL(file, source), "utf8");
   const result = JSON.parse(text);

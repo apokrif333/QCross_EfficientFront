@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { clickGenerateBootstrapSamples } from "./bootstrap-samples";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -130,12 +131,13 @@ for (const basis of ["nominal", "real"] as const) {
       .selectOption("sample");
     await page.getByLabel("Повторений", { exact: true }).fill("1000");
     await page.getByRole("button", { name: "Bootstrap", exact: true }).click();
+    await clickGenerateBootstrapSamples(page);
     const finished = page.waitForResponse(
       async (r) =>
         /\/jobs\/[^/]+\/result$/.test(r.url()) &&
         (await r.json()).status === "completed",
     );
-    await page.getByRole("button", { name: "Рассчитать", exact: true }).click();
+    await page.getByRole("button", { name: "Run Bootstrap Analysis" }).click();
     const result = (await (await finished).json()).result;
     expect(result.return_basis).toBe(basis);
     expect(result.sample_length).toBe(240);

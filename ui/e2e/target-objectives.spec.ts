@@ -1,6 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import {
+  clickGenerateBootstrapSamples,
+  mockBootstrapSamples,
+  sampleId,
+} from "./bootstrap-samples";
 
 test("App preserves an explicit Target Return Bootstrap list from a loaded request", async ({
   page,
@@ -17,6 +22,7 @@ test("App preserves an explicit Target Return Bootstrap list from a loaded reque
     target_return: 0.08,
     bootstrap_objectives: ["target_return", "gmv"],
     bootstrap_iterations: 3,
+    user_weights: { [result.assets[0]]: 1 },
   };
   result.reproducibility.api_request = request;
   await page.route("**/api/v1/analytics/catalog", (route) =>
@@ -25,7 +31,8 @@ test("App preserves an explicit Target Return Bootstrap list from a loaded reque
   await page.route("**/api/v1/analytics/data-preview", (route) =>
     route.fulfill({ json: { period: result.period } }),
   );
-  await page.route("**/api/v1/analytics/bootstrap", (route) =>
+  await mockBootstrapSamples(page, result.period);
+  await page.route("**/api/v1/analytics/bootstrap-analysis", (route) =>
     route.fulfill({
       status: 422,
       json: { detail: "Payload captured for regression test" },
@@ -59,12 +66,22 @@ test("App preserves an explicit Target Return Bootstrap list from a loaded reque
   await expect(page.getByText(/Снимок загружен локально/)).toBeVisible();
   await page.getByRole("button", { name: "Live", exact: true }).click();
   await page.getByRole("button", { name: "Bootstrap", exact: true }).click();
-  const sent = page.waitForRequest("**/api/v1/analytics/bootstrap");
-  await page.getByRole("button", { name: "Рассчитать", exact: true }).click();
+  const run = page.getByRole("button", { name: "Run Bootstrap Analysis" });
+  await expect(run).toBeDisabled();
+  await clickGenerateBootstrapSamples(page);
+  await page
+    .getByRole("combobox", { name: "Метод ковариации", exact: true })
+    .selectOption("sample");
+  const sent = page.waitForRequest("**/api/v1/analytics/bootstrap-analysis");
+  await run.click();
   const payload = (await sent).postDataJSON();
+  expect(payload.sample_id).toBe(sampleId);
+  expect(payload.covariance_method).toBe("sample");
   expect(payload.objective).toBe("gmv");
   expect(payload.target_return).toBe(0.08);
   expect(payload.bootstrap_objectives).toEqual(["target_return", "gmv"]);
+  await page.getByLabel("Повторений", { exact: true }).fill("4");
+  await expect(run).toBeDisabled();
 });
 
 test("App submits Resampled Frontier with a global Target Return and no target value", async ({

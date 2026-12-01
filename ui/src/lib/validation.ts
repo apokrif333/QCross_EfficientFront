@@ -9,7 +9,9 @@ const bounds = z
 const requestFields = z.object({
   portfolio_controls: z
     .object({
-      mode: z.enum(["none", "downside_vol", "trend"]),
+      mode: z.enum(["none", "downside_vol", "trend", "trend_tv"]),
+      satellite_share: n.min(0).max(1).multipleOf(0.05).optional(),
+      trading_threshold: z.literal(0.1).nullish(),
       hedge_weights: weights.refine((w) =>
         Object.values(w).every((v) => v >= 0 && v <= 1),
       ),
@@ -41,10 +43,12 @@ const requestFields = z.object({
     .refine(
       (c) =>
         c.mode === "none" ||
+        c.satellite_share === 0 ||
         (Math.abs(
           Object.values(c.hedge_weights).reduce((a, b) => a + b, 0) - 1,
         ) < 1e-8 &&
-          (c.mode === "downside_vol" ? !!c.downside_vol : !!c.trend)),
+          (c.mode === "trend_tv" ||
+            (c.mode === "downside_vol" ? !!c.downside_vol : !!c.trend))),
       "Укажите хедж 100% и параметры управления",
     )
     .optional(),
@@ -145,11 +149,16 @@ export const rollingRequestSchema = requestFields.refine(
 export function requestSchemaFor(kind: Kind) {
   if (kind === "rebalancing-optimization")
     return requestFields
-      .refine((r) => r.portfolio_controls?.mode !== "trend", {
-        message:
-          "Оптимизация ребалансировки доступна для пассивного портфеля и Target Volatility.",
-        path: ["portfolio_controls", "mode"],
-      })
+      .refine(
+        (r) =>
+          r.portfolio_controls?.mode !== "trend" ||
+          r.portfolio_controls.satellite_share === 0,
+        {
+          message:
+            "Оптимизация ребалансировки доступна для пассивного портфеля, Target Volatility и Trend Following + TV.",
+          path: ["portfolio_controls", "mode"],
+        },
+      )
       .refine(
         (r) =>
           Math.abs(
@@ -503,9 +512,62 @@ const downsideSensitivity = z.object({
     )
     .min(1),
 });
+const combinedMetricValues = z.record(z.string(), n.nullable());
+const combinedSensitivity = z.object({
+  scope: z.enum(["historical", "bootstrap_validation"]),
+  iterations: n.int().positive(),
+  validation_sample_fingerprint: hash.nullable(),
+  points: z
+    .array(
+      z.object({
+        parameter: z.enum(["trend_lookback", "tv_lookback", "tv_target"]),
+        value: n.positive(),
+        net: combinedMetricValues,
+        gross: combinedMetricValues,
+      }),
+    )
+    .min(1),
+});
+const combinedDistribution = z.object({
+  mean: n.nullable(),
+  median: n.nullable(),
+  p5: n.nullable(),
+  p95: n.nullable(),
+  count: n.int().nonnegative(),
+});
+const combinedComparison = z.object({
+  requested: n.int().positive(),
+  valid: n.int().nonnegative(),
+  validation_sample_fingerprint: hash.nullable(),
+  strategies: z.record(
+    z.enum(["passive", "trend", "downside_vol", "trend_tv"]),
+    z.record(
+      z.enum(["gross", "net"]),
+      z.record(z.string(), combinedDistribution),
+    ),
+  ),
+  comparisons: z.record(
+    z.enum(["passive", "trend", "downside_vol"]),
+    z.object({
+      differences: z.record(
+        z.string(),
+        combinedDistribution.extend({ wins: n.int().nonnegative() }),
+      ),
+      joint_count: n.int().nonnegative(),
+      cagr_preserved_lower_volatility: n.int().nonnegative(),
+      cagr_preserved_lower_drawdown: n.int().nonnegative(),
+      lower_volatility_and_drawdown: n.int().nonnegative(),
+      cagr_loss_when_risk_falls: combinedDistribution,
+    }),
+  ),
+});
 const base = z.object({
   portfolio_controls: z
-    .object({ downside_sensitivity: downsideSensitivity.optional() })
+    .object({
+      downside_sensitivity: downsideSensitivity.optional(),
+      combined_sensitivity: combinedSensitivity.optional(),
+      combined_comparison: combinedComparison.optional(),
+    })
     .passthrough()
     .nullish(),
   asset_trend_sensitivity: assetTrendSensitivity.optional(),
@@ -640,6 +702,7 @@ const results = {
     .passthrough(),
   "cross-validation": base
     .extend({
+      combined_comparison: combinedComparison.nullish(),
       cv_folds: n.int().min(2).max(20).multipleOf(2),
       methodology: z.literal("bidirectional_one_sided_block_kfold"),
       total_observations: n.int(),
@@ -683,6 +746,7 @@ const results = {
     .extend({
       conditional_bootstrap: z.boolean(),
       sample_fingerprint: z.string(),
+      bootstrap_sample_id: hash.nullish(),
       portfolio_control_samples: z
         .array(
           z.object({
@@ -694,6 +758,7 @@ const results = {
         .optional(),
       trend_sensitivity: bootstrapTrendSensitivity.nullish(),
       downside_sensitivity: downsideSensitivity.nullish(),
+      combined_sensitivity: combinedSensitivity.nullish(),
       objectives: z
         .record(
           z.string(),
@@ -886,6 +951,15 @@ export function validateRecord(value: unknown): void {
   checkWeights(r);
   if (record.kind === "bootstrap") {
     const b = results.bootstrap.parse(record.result);
+    if (
+      b.combined_sensitivity &&
+      (b.combined_sensitivity.scope !== "bootstrap_validation" ||
+        b.combined_sensitivity.validation_sample_fingerprint !==
+          b.validation_sample_fingerprint)
+    )
+      throw new Error(
+        "Выборки Bootstrap и результатов Trend + TV различаются.",
+      );
     if (
       b.downside_sensitivity &&
       (b.downside_sensitivity.scope !== "bootstrap_validation" ||

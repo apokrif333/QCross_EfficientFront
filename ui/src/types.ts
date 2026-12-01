@@ -43,7 +43,9 @@ export interface ApiRequest {
   rolling_step_months?: number;
 }
 export interface PortfolioControls {
-  mode: "none" | "downside_vol" | "trend";
+  mode: "none" | "downside_vol" | "trend" | "trend_tv";
+  satellite_share?: number;
+  trading_threshold?: 0.1 | null;
   hedge_weights: Record<string, number>;
   downside_vol?: {
     target_annual: number;
@@ -171,6 +173,7 @@ export interface BaseResult {
 export interface FrontierResult extends BaseResult {
   portfolio_controls?: {
     months: string[];
+    config?: PortfolioControls;
     baseline: Pick<RebalancingStrategy, "net_wealth">;
     controlled: Pick<RebalancingStrategy, "net_wealth">;
   };
@@ -205,6 +208,7 @@ export interface Fold {
 }
 export interface CVResult extends BaseResult {
   objective?: ApiRequest["objective"];
+  combined_comparison?: CombinedComparison | null;
   cv_folds: number;
   methodology: "bidirectional_one_sided_block_kfold";
   total_observations: number;
@@ -371,10 +375,63 @@ export interface BootstrapResult extends BaseResult {
   > | null;
   conditional_bootstrap: boolean;
   sample_fingerprint: string;
+  bootstrap_sample_id?: string | null;
   objectives: Record<string, BootstrapObjective>;
   efficiency_robustness?: EfficiencyDistribution | null;
   trend_sensitivity?: BootstrapTrendSensitivity | null;
   downside_sensitivity?: DownsideSensitivity | null;
+  combined_sensitivity?: CombinedSensitivity | null;
+}
+export interface BootstrapSamplesResult {
+  sample: {
+    sample_id: string;
+    start: string;
+    end: string;
+    observations: number;
+    bootstrap_iterations: number;
+    cv_folds: number;
+  };
+  reused: boolean;
+}
+export type ControlStrategy = "passive" | "trend" | "downside_vol" | "trend_tv";
+export type CombinedParameter = "trend_lookback" | "tv_lookback" | "tv_target";
+export interface CombinedSensitivity {
+  scope: "historical" | "bootstrap_validation";
+  iterations: number;
+  validation_sample_fingerprint: string | null;
+  points: {
+    parameter: CombinedParameter;
+    value: number;
+    net: Record<string, number | null>;
+    gross: Record<string, number | null>;
+  }[];
+}
+export interface CombinedDistribution {
+  mean: number | null;
+  median: number | null;
+  p5: number | null;
+  p95: number | null;
+  count: number;
+}
+export interface CombinedComparison {
+  requested: number;
+  valid: number;
+  validation_sample_fingerprint: string | null;
+  strategies: Record<
+    ControlStrategy,
+    Record<"net" | "gross", Record<string, CombinedDistribution>>
+  >;
+  comparisons: Record<
+    Exclude<ControlStrategy, "trend_tv">,
+    {
+      differences: Record<string, CombinedDistribution & { wins: number }>;
+      joint_count: number;
+      cagr_preserved_lower_volatility: number;
+      cagr_preserved_lower_drawdown: number;
+      lower_volatility_and_drawdown: number;
+      cagr_loss_when_risk_falls: CombinedDistribution;
+    }
+  >;
 }
 export type DownsideStrategy =
   "portfolio" | "per_asset_hedge" | "per_asset_remaining";
@@ -548,11 +605,14 @@ export interface Job<T = Result> {
     | Kind
     | "asset-trend-sensitivity"
     | "bootstrap-trend-sensitivity"
+    | "bootstrap-samples"
     | "bootstrap-calibration"
     | "bootstrap-calibration-holdout"
-    | "bootstrap-downside-sensitivity";
+    | "bootstrap-downside-sensitivity"
+    | "bootstrap-combined-sensitivity";
   bootstrap_trend_sensitivity_available?: boolean;
   bootstrap_downside_sensitivity_available?: boolean;
+  bootstrap_combined_sensitivity_available?: boolean;
   status: "running" | "completed" | "failed" | "timed_out" | "cancelled";
   result_url: string;
   status_url: string;

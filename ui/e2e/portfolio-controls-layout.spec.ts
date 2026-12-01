@@ -11,7 +11,9 @@ for (const width of [1440, 390]) {
     const assets = page.getByRole("region", {
       name: "Активы и пользовательский портфель",
     });
-    const controls = page.getByRole("region", { name: "Управление портфелем" });
+    const controls = page.getByRole("region", {
+      name: "Управление портфелем (Satellite)",
+    });
     await expect(controls).toBeVisible();
     const a = await assets.boundingBox(),
       b = await controls.boundingBox();
@@ -37,7 +39,9 @@ test("last asset picker opens above portfolio controls", async ({ page }) => {
   await picker.click();
   await page.evaluate(() => window.scrollBy(0, 300));
   const menu = page.getByRole("listbox").last();
-  const controls = page.getByRole("region", { name: "Управление портфелем" });
+  const controls = page.getByRole("region", {
+    name: "Управление портфелем (Satellite)",
+  });
   await expect(menu).toBeVisible();
   const bounds = await menu.boundingBox(),
     card = await controls.boundingBox();

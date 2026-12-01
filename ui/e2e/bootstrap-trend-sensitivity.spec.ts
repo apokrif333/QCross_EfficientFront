@@ -2,6 +2,10 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { Job } from "../src/types";
 import { ANNUAL_TAX_METHODOLOGY } from "../src/lib/snapshot";
+import {
+  clickGenerateBootstrapSamples,
+  mockBootstrapSamples,
+} from "./bootstrap-samples";
 
 test("Bootstrap trend densities are calculated on demand and toggle by period, risk and asset", async ({
   page,
@@ -98,7 +102,8 @@ test("Bootstrap trend densities are calculated on demand and toggle by period, r
   await page.route("**/api/v1/analytics/data-preview", (route) =>
     route.fulfill({ json: { period: result.period, warnings: [] } }),
   );
-  await page.route("**/api/v1/analytics/bootstrap", (route) =>
+  await mockBootstrapSamples(page, result.period);
+  await page.route("**/api/v1/analytics/bootstrap-analysis", (route) =>
     route.fulfill({ status: 202, json: bootstrapJob }),
   );
   await page.route(`**${bootstrapJob.status_url}`, (route) =>
@@ -167,7 +172,8 @@ test("Bootstrap trend densities are calculated on demand and toggle by period, r
     exact: true,
   });
   await expect(calculateSensitivity).toHaveCount(0);
-  await page.getByRole("button", { name: "Рассчитать", exact: true }).click();
+  await clickGenerateBootstrapSamples(page);
+  await page.getByRole("button", { name: "Run Bootstrap Analysis" }).click();
   await expect(calculateSensitivity).toBeEnabled();
   await expect(plot).toHaveCount(0);
   expect(submissions).toBe(0);

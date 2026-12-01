@@ -7,6 +7,7 @@ from app.analytics.estimators import estimate_covariance
 from app.analytics.metrics import correlation_diagnostics, portfolio_metrics
 from app.analytics.models import AnalyticsError, OptimizationResult, ReturnPanel
 from app.analytics.optimizer import PortfolioOptimizer
+from app.analytics.portfolio_controls import compare_controls
 from app.analytics.provenance import panel_provenance, reproducible
 from app.analytics.references import differential_moments
 
@@ -183,7 +184,7 @@ def analyze_frontier(
         "Equal-weight benchmark" if equal["feasible"] else "Unconstrained equal-weight reference"
     )
     user = None
-    passive = panel.control_config.get("mode", "none") == "none"
+    passive = not panel.controls_enabled
     if allocation is not None:
         user = describe(
             OptimizationResult("reference", allocation, {}),
@@ -196,7 +197,14 @@ def analyze_frontier(
         user["feasible"] = constraints.violation(allocation) <= 1e-7
         user["diagnostics"]["constraint_violation"] = constraints.violation(allocation)
         user["label"] = "User portfolio" if user["feasible"] else "Unconstrained user reference"
-    selected = optimizer.optimize(objective, risk_free_rate, target_return, allocation)
+    controls = None
+    risk_limit = None
+    if not passive and objective == "max_return_at_user_risk":
+        controls = compare_controls(panel, user_weights)
+        risk_limit = controls["controlled"]["net"]["annualized_volatility"]
+    selected = optimizer.optimize(
+        objective, risk_free_rate, target_return, allocation, user_risk_limit=risk_limit
+    )
     success = all(r.weights is not None for r in (gmv, maximum, selected)) and all(
         p["status"] == "optimal" for p in points
     )
@@ -230,6 +238,7 @@ def analyze_frontier(
         ),
         "equal_weight": equal,
         "user_portfolio": user,
+        **({"portfolio_controls": controls} if controls is not None else {}),
         "frontier": points,
         "execution_seconds": time.perf_counter() - started,
     }

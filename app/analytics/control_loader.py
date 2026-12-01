@@ -14,9 +14,14 @@ from app.ingestion.lazyportfolio.macro_service import bil_series
 
 
 def load_control_panel(session, panel, config):
-    if config["mode"] == "none":
+    if config["mode"] == "none" or config.get("satellite_share") == 0:
         return panel
     config = deepcopy(config)
+    if config.get("satellite_share") == 1:
+        # Keep the normalized control configuration of legacy requests.
+        config.pop("satellite_share")
+    if config["mode"] != "trend_tv":
+        config.pop("trading_threshold", None)
     downside = config.get("downside_vol")
     if downside and downside.get("tv_mode") == "portfolio":
         # Preserve the reference identity of legacy Portfolio TV requests.

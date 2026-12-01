@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { clickGenerateBootstrapSamples } from "./bootstrap-samples";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -103,7 +104,7 @@ test("all four Live jobs, four-method comparison and exact snapshot repeat throu
       response.ok()
     ) {
       const body = await response.json();
-      if (body.result)
+      if (body.result?.reproducibility)
         jobs.push({
           kind: body.kind,
           seconds: body.elapsed_seconds,
@@ -154,7 +155,14 @@ test("all four Live jobs, four-method comparison and exact snapshot repeat throu
     page.getByText("Устойчивость весов", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Bootstrap", exact: true }).click();
-  await run();
+  await page.getByLabel("Аллокация 1", { exact: true }).fill("100");
+  await clickGenerateBootstrapSamples(page);
+  const bootstrapRun = page.getByRole("button", {
+    name: "Run Bootstrap Analysis",
+  });
+  await bootstrapRun.click();
+  await expect(bootstrapRun).toBeEnabled({ timeout: 120_000 });
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByText(/500 \/ 500 успешных/)).toBeVisible();
   await page
     .locator("main .segmented")

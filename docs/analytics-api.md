@@ -321,13 +321,28 @@ gross results disclosed separately. See [portfolio simulation](rebalancing-engin
 comparison job. See [request, response, charts and example](rebalancing-optimization.md).
 
 Requests optionally accept typed `portfolio_controls` (`none`, `downside_vol`,
-`trend`). See [configuration, alignment and separate response fields](portfolio-controls.md).
+`trend`, `trend_tv`). `portfolio_controls.satellite_share` is a fraction from
+`0` to `1` in increments of `0.05`. A zero share uses passive execution, while an
+omitted share preserves full active execution for legacy requests. See
+[configuration, alignment and response fields](portfolio-controls.md).
 
 ## Controlled Bootstrap comparison
 
-`POST /api/v1/analytics/bootstrap` reports
-`paired_comparison.user_portfolio_mode = "controlled"` when `portfolio_controls.mode`
-is enabled. The optimizer uses net realized controlled Train volatility as its risk
+Live Bootstrap uses two endpoints. `POST /api/v1/analytics/bootstrap-samples`
+accepts `instrument_ids`, `currency`, `start_date`, `end_date`, optional
+`hedge_ids` for data coverage, `bootstrap_iterations`, `cv_folds`,
+`expected_block_length` and `random_seed`. Poll the returned job to get `sample`
+with its `sample_id` and effective period. The `reused` flag identifies an
+existing pack. `POST /api/v1/analytics/bootstrap-analysis` accepts the regular
+analytics request with explicit portfolio weights and the saved `sample_id`.
+The result includes `bootstrap_sample_id`. HTTP 409 indicates that the pack
+is missing or the sample configuration or return panel is incompatible.
+The original `POST /api/v1/analytics/bootstrap` remains available for older clients
+and snapshots.
+
+The Bootstrap analysis reports
+`paired_comparison.user_portfolio_mode = "controlled"` for an active mode with
+a positive Satellite share. The optimizer uses net realized Core–Satellite Train volatility as its risk
 budget (`risk_budget_source = "controlled_training_path"`). Each pair's `user`,
 `differences` and Validation `clouds[].user` use the controlled Validation path.
 Each Fold's weights come from its Train and remain the optimizer's target
@@ -350,11 +365,18 @@ reasons and excluded frontier samples. Control failures do not change frontier s
 The shared-risk-aversion curve remains model-based. Legacy results without the mode
 field retain their existing passive markers; rerun to calculate controlled markers.
 
-Stationary Bootstrap retains joined Validation indices for separate Trend and
-Target Volatility sensitivity jobs. `POST /api/v1/analytics/bootstrap-downside-sensitivity`
+Stationary Bootstrap uses the saved joined Validation indices for separate
+portfolio control sensitivity jobs. `POST /api/v1/analytics/bootstrap-downside-sensitivity`
 accepts `{"bootstrap_job_id":"…"}` from a completed TV Bootstrap job and returns
 `downside_sensitivity` with the Validation fingerprint, scenario count, parameter
 points and benchmarks. Historical TV results include `portfolio_controls.downside_sensitivity`.
+`POST /api/v1/analytics/bootstrap-combined-sensitivity` accepts the same job ID
+payload from a completed `trend_tv` Bootstrap. It returns `combined_sensitivity`
+with the joined Validation fingerprint and one-factor results. The Bootstrap
+results include the current, passive and Efficient Frontier comparisons.
+CV returns `combined_comparison` across Validation folds. Historical control
+results also include `portfolio_controls.combined_comparison` and
+`portfolio_controls.combined_sensitivity`.
 Resampled Frontier uses full-panel draws and keeps its existing
 curve construction. A legacy `bootstrap_control_cache` is eligible for reuse by
 Resampled Frontier only when the data, settings and draw hashes match.
@@ -362,4 +384,4 @@ Resampled diagnostics include `cache_status`, `reused_samples`, and
 `computed_samples`. See [the methodology version and replay recipe](bidirectional-stationary-bootstrap.md).
 
 `POST /api/v1/analytics/rebalancing-optimization` accepts `portfolio_controls.mode`
-of `none` or `downside_vol`. The `trend` mode returns HTTP 422 before job submission.
+of `none`, `downside_vol` or `trend_tv`. The standalone `trend` mode returns HTTP 422 before job submission.

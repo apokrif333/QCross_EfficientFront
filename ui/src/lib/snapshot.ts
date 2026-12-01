@@ -22,22 +22,46 @@ export function stable(value: unknown): string {
 }
 export function effectiveRequest(request: ApiRequest): ApiRequest {
   const controls = request.portfolio_controls;
+  const satellite_share = controls?.satellite_share ?? 1;
   const tv = controls?.downside_vol;
   return {
     ...request,
     portfolio_controls:
-      controls?.mode === "none"
+      controls?.mode === "none" || satellite_share === 0
         ? undefined
-        : controls && tv
+        : controls?.mode === "trend_tv"
           ? {
               ...controls,
+              satellite_share,
+              trading_threshold: 0.1,
+              trend: controls.trend ?? {
+                destination: "hedge",
+                asset_rules: {},
+              },
               downside_vol: {
+                target_annual: 0.1,
+                lookback_months: 3,
+                tv_mode: "per_asset",
                 ...tv,
-                tv_mode: tv.tv_mode ?? "portfolio",
-                destination: tv.destination ?? "hedge",
+                destination: tv?.destination ?? "hedge",
               },
             }
-          : controls,
+          : controls && tv
+            ? {
+                ...controls,
+                satellite_share,
+                trading_threshold: undefined,
+                downside_vol: {
+                  ...tv,
+                  tv_mode: tv.tv_mode ?? "portfolio",
+                  destination: tv.destination ?? "hedge",
+                },
+              }
+            : controls && {
+                ...controls,
+                satellite_share,
+                trading_threshold: undefined,
+              },
     transaction_fee_rate: request.transaction_fee_rate ?? 0,
     capital_gains_tax_rate: request.capital_gains_tax_rate ?? 0,
     rebalancing_interval_months:

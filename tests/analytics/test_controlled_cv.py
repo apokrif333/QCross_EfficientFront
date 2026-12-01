@@ -11,9 +11,11 @@ from app.analytics.portfolio_controls import compare_controls
 
 @pytest.mark.parametrize("mode", ["downside_vol", "per_asset", "trend"])
 @pytest.mark.parametrize("method", ["sample", "ledoit_wolf", "nonlinear", "cv_linear"])
-def test_controlled_train_budget_and_validation_comparator(panel, mode, method):
+@pytest.mark.parametrize("satellite_share", [0.5, 1])
+def test_controlled_train_budget_and_validation_comparator(panel, mode, method, satellite_share):
     config = {
         "mode": "downside_vol" if mode == "per_asset" else mode,
+        "satellite_share": satellite_share,
         "hedge_weights": {"2": 1},
         "downside_vol": {"target_annual": 0.06, "lookback_months": 3},
         "trend": {

@@ -35,10 +35,11 @@ def analyze_rebalancing(
     group_constraints=None,
     **options,
 ):
-    mode = panel.control_config.get("mode", "none")
+    mode = panel.control_config["mode"] if panel.controls_enabled else "none"
     if mode == "trend":
         raise AnalyticsError(
-            "Rebalancing optimization supports passive portfolios and Target Volatility."
+            "Rebalancing optimization supports passive portfolios, Target Volatility "
+            "and Trend Following + TV."
         )
     started = time.perf_counter()
     panel.simulation_options = {
@@ -62,7 +63,8 @@ def analyze_rebalancing(
     )
     months = [str(m) for m in panel.returns.index]
     values, signal_values, assets = panel.values, None, panel.assets
-    if mode == "downside_vol":
+    controlled = mode in {"downside_vol", "trend_tv"}
+    if controlled:
         values, signal_values, weights, hedge, _, assets = control_inputs(panel, user_weights)
     strategies = []
     policies = [
@@ -80,11 +82,11 @@ def analyze_rebalancing(
         for threshold in THRESHOLDS
     ]
     for strategy_id, label, policy, interval, threshold in policies:
-        if mode == "downside_vol" and strategy_id == "calendar_None":
-            label = "Только сигналы TV"
+        if controlled and strategy_id == "calendar_None":
+            label = "Только сигналы TV" if mode == "downside_vol" else "Только сигналы Trend + TV"
         provider = (
-            control_target(panel.control_config, weights, hedge, assets)
-            if mode == "downside_vol"
+            control_target(panel.control_config, weights, hedge, assets, signal_values)
+            if controlled
             else None
         )
         result = simulate_portfolio(

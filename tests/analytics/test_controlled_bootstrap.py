@@ -38,8 +38,8 @@ def test_selected_my_portfolio_objective_uses_controlled_sample_risk(panel):
                 synthetic=True,
                 calendar_start=int(source_train[0]),
             )["controlled"]["net"]
-            assert (
-                fold["diagnostics"]["training_user_volatility"] == expected["annualized_volatility"]
+            assert fold["diagnostics"]["training_user_volatility"] == pytest.approx(
+                expected["annualized_volatility"], rel=0, abs=1e-12
             )
             assert fold["diagnostics"]["risk_budget_source"] == "controlled_training_path"
 
@@ -133,8 +133,9 @@ def test_controlled_bootstrap_train_valid_and_shared_samples(panel, method, basi
     assert distribution["mean"] == pytest.approx(np.mean(all_cagr))
 
 
-def test_validation_change_cannot_affect_controlled_training(panel):
-    p = controlled_panel(panel)
+@pytest.mark.parametrize("mode", ["downside_vol", "trend"])
+def test_validation_change_cannot_affect_controlled_training(panel, mode):
+    p = controlled_panel(panel, mode=mode)
 
     def run(current):
         return analyze_bootstrap(
@@ -186,6 +187,62 @@ def test_control_failure_never_falls_back_to_passive(panel, monkeypatch):
     assert result["efficiency_robustness"]["distributions"]["annualized_cagr"]["valid_count"] == 0
 
 
+@pytest.mark.parametrize("basis", ["nominal", "real"])
+@pytest.mark.parametrize(
+    ("mode", "destination"),
+    [("downside_vol", "hedge"), ("trend", "hedge"), ("trend", "remaining")],
+)
+def test_batched_control_train_preserves_scalar_risk_and_falls_back_per_fold(
+    panel, monkeypatch, basis, mode, destination
+):
+    import app.analytics.bootstrap as bootstrap
+
+    p = controlled_panel(panel, mode=mode, basis=basis)
+    if mode == "trend":
+        trend = p.control_config["trend"]
+        trend["destination"] = destination
+        trend["asset_rules"]["2"] = {"indicator": "sma", "lookback_months": 5}
+    options = dict(
+        bootstrap_iterations=3,
+        user_weights=USER,
+        objectives=["max_return_at_user_risk"],
+        transaction_fee_rate=0.002,
+        capital_gains_tax_rate=0.15,
+    )
+    original = bootstrap.compare_controls
+    scalar_train_lengths = []
+
+    def record_scalar(panel, weights, indices=None, **kwargs):
+        if indices is not None and len(indices) < len(panel.values):
+            scalar_train_lengths.append(len(indices))
+        return original(panel, weights, indices, **kwargs)
+
+    monkeypatch.setattr(bootstrap, "compare_controls", record_scalar)
+    vector = analyze_bootstrap(p, **options)
+    assert not scalar_train_lengths
+
+    def fail_batch(*args, **kwargs):
+        raise bootstrap.AnalyticsError("Injected batch failure")
+
+    monkeypatch.setattr(bootstrap, "controlled_train_volatilities", fail_batch)
+    scalar = analyze_bootstrap(p, **options)
+    assert len(scalar_train_lengths) == 12
+    assert vector["sample_fingerprint"] == scalar["sample_fingerprint"]
+    assert vector["validation_sample_fingerprint"] == scalar["validation_sample_fingerprint"]
+    assert vector["portfolio_control_samples"] == scalar["portfolio_control_samples"]
+    strategy = "max_return_at_user_risk"
+    vrows = vector["objectives"][strategy]["iterations"]
+    srows = scalar["objectives"][strategy]["iterations"]
+    for vrow, srow in zip(vrows, srows, strict=True):
+        for vfold, sfold in zip(vrow["folds"], srow["folds"], strict=True):
+            assert vfold["status"] == sfold["status"]
+            assert vfold["diagnostics"]["training_user_volatility"] == pytest.approx(
+                sfold["diagnostics"]["training_user_volatility"], rel=0, abs=1e-12
+            )
+            if sfold["weights"] is not None:
+                assert vfold["weights"] == pytest.approx(sfold["weights"], abs=1e-7)
+
+
 def test_controlled_risk_infeasible_is_not_replaced(panel, monkeypatch):
     def infeasible(self, user, *, training_volatility=None):
         return OptimizationResult(
@@ -208,10 +265,12 @@ def test_controlled_risk_infeasible_is_not_replaced(panel, monkeypatch):
     ("basis", "destination", "interval"),
     [("nominal", "hedge", 4), ("real", "remaining", None)],
 )
+@pytest.mark.parametrize("satellite_share", [0.5, 1])
 def test_trend_sensitivity_reuses_every_draw_with_portfolio_and_single_asset_rules(
-    panel, basis, destination, interval
+    panel, basis, destination, interval, satellite_share
 ):
     p = controlled_panel(panel, "trend", basis)
+    p.control_config["satellite_share"] = satellite_share
     trend = p.control_config["trend"]
     trend["destination"] = destination
     trend["asset_rules"]["2"] = {"indicator": "sma", "lookback_months": 8}

@@ -2,6 +2,11 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { ANNUAL_TAX_METHODOLOGY } from "../src/lib/snapshot";
 import type { DownsideSensitivity, DownsideStrategy, Job } from "../src/types";
+import {
+  clickGenerateBootstrapSamples,
+  mockBootstrapSamples,
+  sampleId,
+} from "./bootstrap-samples";
 
 test("Bootstrap requests TV sensitivity on the completed Validation sample", async ({
   page,
@@ -76,9 +81,11 @@ test("Bootstrap requests TV sensitivity on the completed Validation sample", asy
   await page.route("**/api/v1/analytics/data-preview", (route) =>
     route.fulfill({ json: { period: result.period, warnings: [] } }),
   );
-  await page.route("**/api/v1/analytics/bootstrap", (route) =>
-    route.fulfill({ status: 202, json: bootstrap }),
-  );
+  await mockBootstrapSamples(page, result.period);
+  await page.route("**/api/v1/analytics/bootstrap-analysis", (route) => {
+    expect(route.request().postDataJSON().sample_id).toBe(sampleId);
+    return route.fulfill({ status: 202, json: bootstrap });
+  });
   await page.route(`**${bootstrap.result_url}`, (route) =>
     route.fulfill({ json: { ...bootstrap, result } }),
   );
@@ -129,7 +136,8 @@ test("Bootstrap requests TV sensitivity on the completed Validation sample", asy
   await expect(page.getByText(/Снимок загружен локально/)).toBeVisible();
   await page.getByRole("button", { name: "Live", exact: true }).click();
   await page.getByRole("button", { name: "Bootstrap", exact: true }).click();
-  await page.getByRole("button", { name: "Рассчитать", exact: true }).click();
+  await clickGenerateBootstrapSamples(page);
+  await page.getByRole("button", { name: "Run Bootstrap Analysis" }).click();
   await page
     .getByRole("button", {
       name: "Рассчитать чувствительность Target Volatility",

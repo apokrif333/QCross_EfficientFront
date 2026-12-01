@@ -78,7 +78,7 @@ class AnalyticsRequest(BaseModel):
         ):
             raise ValueError("Groups require selected instrument IDs and numbers from 1 to 5.")
         allocation = user_allocation(assets, self.user_weights)
-        if self.portfolio_controls.mode != "none" and allocation is None:
+        if self.portfolio_controls.enabled and allocation is None:
             raise ValueError("Portfolio controls require explicit user_weights totaling 100%.")
         trend = self.portfolio_controls.trend
         if trend and set(trend.asset_rules) - set(assets):
@@ -133,6 +133,42 @@ class CachedControlSample(BaseModel):
     error: str | None = None
 
 
+SampleId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class BootstrapSamplesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    instrument_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=2, max_length=15)
+    currency: Literal["USD"] = "USD"
+    start_date: date | None = None
+    end_date: date | None = None
+    hedge_ids: list[Annotated[str, Field(pattern=r"^(?:[1-9][0-9]*|BIL_REFERENCE)$")]] = Field(
+        default_factory=list, max_length=15
+    )
+    bootstrap_iterations: int = Field(default=100, ge=1, le=2000)
+    cv_folds: int = Field(default=4, strict=True, ge=2, le=20, multiple_of=2)
+    expected_block_length: float = Field(default=7, ge=1, le=24)
+    random_seed: int = Field(default=42, ge=0, le=2**32 - 1)
+
+    @model_validator(mode="after")
+    def valid_panel(self):
+        if len(set(self.instrument_ids)) != len(self.instrument_ids):
+            raise ValueError("Select distinct instrument IDs.")
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("start_date must not exceed end_date.")
+        return self
+
+
+class BootstrapAnalysisRequest(AnalyticsRequest):
+    sample_id: SampleId
+
+    @model_validator(mode="after")
+    def requires_portfolio(self):
+        if user_allocation(list(map(str, self.instrument_ids)), self.user_weights) is None:
+            raise ValueError("Bootstrap analysis requires explicit user weights totaling 100%.")
+        return self
+
+
 class BootstrapControlCache(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     version: Literal[1]
@@ -157,9 +193,10 @@ class RebalancingOptimizationRequest(AnalyticsRequest):
 
     @model_validator(mode="after")
     def explicit_portfolio(self):
-        if self.portfolio_controls.mode == "trend":
+        if self.portfolio_controls.enabled and self.portfolio_controls.mode == "trend":
             raise ValueError(
-                "Rebalancing optimization supports passive portfolios and Target Volatility."
+                "Rebalancing optimization supports passive portfolios, Target Volatility "
+                "and Trend Following + TV."
             )
         if user_allocation(list(map(str, self.instrument_ids)), self.user_weights) is None:
             raise ValueError("Rebalancing optimization requires explicit user_weights.")
@@ -181,7 +218,8 @@ class AssetTrendSensitivityRequest(AnalyticsRequest):
     def valid_sensitivity_assets(self):
         trend = self.portfolio_controls.trend
         if (
-            self.portfolio_controls.mode != "trend"
+            not self.portfolio_controls.enabled
+            or self.portfolio_controls.mode != "trend"
             or trend is None
             or not any(
                 rule.indicator != "disabled" and (self.user_weights or {}).get(asset_id, 0) > 0
@@ -416,12 +454,51 @@ class BootstrapDownsideSensitivityResult(BaseModel):
     reproducibility: dict[str, Any]
 
 
+class CombinedSensitivityPoint(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    parameter: Literal["trend_lookback", "tv_lookback", "tv_target"]
+    value: float
+    net: dict[str, float | None]
+    gross: dict[str, float | None]
+
+
+class CombinedSensitivity(BaseModel):
+    scope: Literal["historical", "bootstrap_validation"]
+    iterations: int = Field(gt=0)
+    validation_sample_fingerprint: str | None
+    points: list[CombinedSensitivityPoint]
+
+
+class BootstrapCombinedSensitivityResult(BaseModel):
+    combined_sensitivity: CombinedSensitivity
+    reproducibility: dict[str, Any]
+
+
 class BootstrapResult(AnalyticsResultBase):
     conditional_bootstrap: bool
     sample_fingerprint: str
+    bootstrap_sample_id: SampleId | None = None
     sample_length: int
     objectives: dict[str, BootstrapObjectiveRead]
     efficiency_robustness: BootstrapEfficiencyRead | None = None
+
+
+class BootstrapSampleSpec(BaseModel):
+    sample_id: SampleId
+    methodology: Literal["bidirectional_block_cv_stationary_bootstrap_v1"]
+    history_sha256: str
+    start: str
+    end: str
+    observations: int
+    bootstrap_iterations: int
+    cv_folds: int
+    expected_block_length: float
+    random_seed: int
+
+
+class BootstrapSamplesResult(BaseModel):
+    sample: BootstrapSampleSpec
+    reused: bool
 
 
 class ResampledFrontierResult(AnalyticsResultBase):
@@ -490,12 +567,14 @@ class JobRead(BaseModel):
         "frontier",
         "cross-validation",
         "bootstrap",
+        "bootstrap-samples",
         "resampled-frontier",
         "rolling-efficiency",
         "rebalancing-optimization",
         "asset-trend-sensitivity",
         "bootstrap-trend-sensitivity",
         "bootstrap-downside-sensitivity",
+        "bootstrap-combined-sensitivity",
         "bootstrap-calibration",
         "bootstrap-calibration-holdout",
     ]
@@ -509,6 +588,7 @@ class JobRead(BaseModel):
     progress: CalibrationProgress | None = None
     bootstrap_trend_sensitivity_available: bool = False
     bootstrap_downside_sensitivity_available: bool = False
+    bootstrap_combined_sensitivity_available: bool = False
 
 
 class JobResultRead(JobRead):
@@ -516,12 +596,14 @@ class JobResultRead(JobRead):
         FrontierResult
         | CrossValidationResult
         | BootstrapResult
+        | BootstrapSamplesResult
         | ResampledFrontierResult
         | RollingEfficiencyResult
         | RebalancingOptimizationResult
         | AssetTrendSensitivityResult
         | BootstrapTrendSensitivityResult
         | BootstrapDownsideSensitivityResult
+        | BootstrapCombinedSensitivityResult
         | CalibrationResult
         | None
     )

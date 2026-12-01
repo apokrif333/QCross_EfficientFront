@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     analytics_timeout_seconds: float = Field(default=300, gt=0, le=1800)
     analytics_max_jobs: int = Field(default=32, ge=1, le=100)
     analytics_retention_seconds: float = Field(default=3600, ge=1, le=86400)
+    bootstrap_samples_dir: Path = (
+        Path(__file__).resolve().parents[1] / "data/cache/bootstrap-samples"
+    )
 
 
 @lru_cache

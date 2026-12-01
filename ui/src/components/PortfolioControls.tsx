@@ -5,6 +5,16 @@ import type {
 } from "../types";
 import { useState } from "react";
 
+const defaultCombinedRule = {
+  indicator: "momentum",
+  lookback_months: 10,
+} as const;
+const defaultCombinedTv = {
+  tv_mode: "per_asset",
+  target_annual: 0.1,
+  lookback_months: 3,
+} as const;
+
 export default function PortfolioControls({
   request,
   instruments,
@@ -17,7 +27,17 @@ export default function PortfolioControls({
   locked: boolean;
 }) {
   const c = request.portfolio_controls ?? { mode: "none", hedge_weights: {} };
-  const tv = c.downside_vol ?? { target_annual: 0.09, lookback_months: 12 };
+  const combined = c.mode === "trend_tv";
+  const satellitePercent = Math.round((c.satellite_share ?? 1) * 100);
+  const trend: NonNullable<Config["trend"]> = c.trend ?? {
+    destination: combined ? "hedge" : "remaining",
+    asset_rules: {},
+  };
+  const tv: NonNullable<Config["downside_vol"]> =
+    c.downside_vol ??
+    (combined
+      ? defaultCombinedTv
+      : { target_annual: 0.09, lookback_months: 12 });
   const perAsset = tv.tv_mode === "per_asset";
   const weightedAssets = request.instrument_ids.filter(
     (id) => (request.user_weights?.[String(id)] ?? 0) > 0,
@@ -36,39 +56,79 @@ export default function PortfolioControls({
         : null;
   const set = (next: Config) =>
     onChange({ ...request, portfolio_controls: next });
-  const setTv = (settings: Partial<typeof tv>) =>
+  const setTv = (settings: Partial<NonNullable<Config["downside_vol"]>>) =>
     set({ ...c, downside_vol: { ...tv, ...settings } });
+  const setTrend = (settings: Partial<typeof trend>) =>
+    set({ ...c, trend: { ...trend, ...settings } });
   return (
     <section
       className="asset-builder portfolio-controls"
-      aria-label="Управление портфелем"
+      aria-labelledby="satellite-heading"
     >
-      <h2>Управление портфелем</h2>
+      <h2 id="satellite-heading">Управление портфелем (Satellite)</h2>
       <fieldset disabled={locked}>
         <label>
           Режим
           <select
             value={c.mode}
-            onChange={(e) =>
-              set({
-                ...c,
-                mode: e.target.value as Config["mode"],
-                trend: c.trend ?? { destination: "remaining", asset_rules: {} },
-                downside_vol: c.downside_vol ?? {
-                  target_annual: 0.09,
-                  lookback_months: 12,
-                },
-              })
-            }
+            onChange={(e) => {
+              const mode = e.target.value as Config["mode"];
+              const satellite_share =
+                c.mode === "none" ? 0.5 : (c.satellite_share ?? 1);
+              set(
+                mode === "trend_tv"
+                  ? {
+                      ...c,
+                      mode,
+                      satellite_share,
+                      trading_threshold: 0.1,
+                      trend: { destination: "hedge", asset_rules: {} },
+                      downside_vol: defaultCombinedTv,
+                    }
+                  : {
+                      ...c,
+                      mode,
+                      satellite_share,
+                      trading_threshold: undefined,
+                      trend: c.trend ?? {
+                        destination: "remaining",
+                        asset_rules: {},
+                      },
+                      downside_vol: c.downside_vol ?? {
+                        target_annual: 0.09,
+                        lookback_months: 12,
+                      },
+                    },
+              );
+            }}
           >
             <option value="none">Без управления</option>
             <option value="downside_vol">Target Downside Volatility</option>
             <option value="trend">SMA / Momentum по активам</option>
+            <option value="trend_tv">Trend Following + TV</option>
           </select>
         </label>
         {c.mode !== "none" && (
           <>
-            {c.mode === "downside_vol" && (
+            <div className="satellite-share">
+              <label htmlFor="satellite-share">
+                Доля портфеля под активным управлением (Satellite)
+              </label>
+              <input
+                id="satellite-share"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={satellitePercent}
+                aria-valuetext={`${satellitePercent}%`}
+                onChange={(e) =>
+                  set({ ...c, satellite_share: e.target.valueAsNumber / 100 })
+                }
+              />
+              <span aria-hidden="true">{satellitePercent}%</span>
+            </div>
+            {(c.mode === "downside_vol" || combined) && (
               <>
                 <label>
                   Режим TV
@@ -99,7 +159,7 @@ export default function PortfolioControls({
                   />
                 </label>
                 <label>
-                  Период, месяцев
+                  {combined ? "Период TV, месяцев" : "Период, месяцев"}
                   <input
                     type="number"
                     min="1"
@@ -113,54 +173,73 @@ export default function PortfolioControls({
                 <label>
                   Перераспределение капитала
                   <select
-                    disabled={!perAsset}
-                    value={perAsset ? (tv.destination ?? "hedge") : "hedge"}
+                    disabled={!combined && !perAsset}
+                    value={
+                      combined
+                        ? trend.destination
+                        : perAsset
+                          ? (tv.destination ?? "hedge")
+                          : "hedge"
+                    }
                     onChange={(e) =>
-                      setTv({
-                        destination: e.target.value as typeof tv.destination,
-                      })
+                      combined
+                        ? setTrend({
+                            destination: e.target
+                              .value as typeof trend.destination,
+                          })
+                        : setTv({
+                            destination: e.target
+                              .value as typeof tv.destination,
+                          })
                     }
                   >
                     <option value="hedge">Hedge Portfolio</option>
-                    {perAsset && (
+                    {(perAsset || combined) && (
                       <option value="remaining">Remaining Assets</option>
                     )}
                   </select>
                 </label>
                 <p className="hint">
-                  {perAsset
-                    ? "Цель и период общие для всех активов. Remaining Assets добавляет капитал только к активам в пределах цели, а при их отсутствии использует хедж."
-                    : "Расчётная доля исходного портфеля округляется до ближайших 10%. На границе округляем вверх: 85% → 90%. Смена ступени запускает ребалансировку."}
+                  {combined
+                    ? perAsset
+                      ? "Торговая засечка TV — 10 п. п. коэффициента экспозиции. Смена сигнала SMA/Momentum применяется сразу."
+                      : "Portfolio TV округляет экспозицию рискованной части с шагом 10 п. п. Смена сигнала SMA/Momentum применяется сразу."
+                    : perAsset
+                      ? "Торговая засечка — 10 п. п. от последнего принятого коэффициента экспозиции. Remaining Assets распределяет капитал между активами с полной допущенной экспозицией, а при их отсутствии использует хедж."
+                      : "Расчётная доля исходного портфеля округляется до ближайших 10%. На границе округляем вверх: 85% → 90%. Смена ступени запускает ребалансировку."}
                   {" Хедж: доли должны составлять 100%."}
                 </p>
               </>
             )}
-            {c.mode === "trend" && c.trend && (
+            {(c.mode === "trend" || combined) && (
               <>
-                <label>
-                  Куда направлять исключённый капитал
-                  <select
-                    value={c.trend.destination}
-                    onChange={(e) =>
-                      set({
-                        ...c,
-                        trend: {
-                          ...c.trend!,
-                          destination: e.target.value as "remaining" | "hedge",
-                        },
-                      })
-                    }
-                  >
-                    <option value="remaining">Оставшиеся активы</option>
-                    <option value="hedge">Хедж-портфель</option>
-                  </select>
-                </label>
+                {!combined && (
+                  <label>
+                    Куда направлять исключённый капитал
+                    <select
+                      value={trend.destination}
+                      onChange={(e) =>
+                        setTrend({
+                          destination: e.target
+                            .value as typeof trend.destination,
+                        })
+                      }
+                    >
+                      <option value="remaining">Оставшиеся активы</option>
+                      <option value="hedge">Хедж-портфель</option>
+                    </select>
+                  </label>
+                )}
                 {weightedAssets.map((id) => {
                   const key = String(id);
-                  const rule = c.trend!.asset_rules[key] ?? {
-                    indicator: "disabled",
-                    lookback_months: 12,
-                  };
+                  const rule =
+                    trend.asset_rules[key] ??
+                    (combined
+                      ? defaultCombinedRule
+                      : {
+                          indicator: "disabled",
+                          lookback_months: 12,
+                        });
                   return (
                     <div className="two" key={id}>
                       <label>
@@ -171,9 +250,9 @@ export default function PortfolioControls({
                             set({
                               ...c,
                               trend: {
-                                ...c.trend!,
+                                ...trend,
                                 asset_rules: {
-                                  ...c.trend!.asset_rules,
+                                  ...trend.asset_rules,
                                   [key]: {
                                     ...rule,
                                     indicator: e.target
@@ -201,9 +280,9 @@ export default function PortfolioControls({
                             set({
                               ...c,
                               trend: {
-                                ...c.trend!,
+                                ...trend,
                                 asset_rules: {
-                                  ...c.trend!.asset_rules,
+                                  ...trend.asset_rules,
                                   [key]: {
                                     ...rule,
                                     lookback_months: +e.target.value,

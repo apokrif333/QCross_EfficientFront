@@ -1,9 +1,11 @@
+from dataclasses import replace
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analytics.bootstrap_samples import history_sha256, read_sample_spec, sample_spec
 from app.analytics.constraints import build_constraints, numbered_groups, user_allocation
 from app.analytics.control_loader import load_control_panel, transform_control_panel
 from app.analytics.data_loader import attach_references, instrument_groups, load_returns
@@ -24,6 +26,8 @@ from app.db.models import Instrument, ReturnSeries
 from app.schemas.frontier import (
     AnalyticsRequest,
     AssetTrendSensitivityRequest,
+    BootstrapAnalysisRequest,
+    BootstrapSamplesRequest,
     BootstrapTrendSensitivityRequest,
     JobRead,
     JobResultRead,
@@ -36,7 +40,7 @@ router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 DatabaseSession = Annotated[Session, Depends(get_session)]
 
 
-def _load_panel(body: AnalyticsRequest, session: Session) -> ReturnPanel:
+def _load_panel(body: AnalyticsRequest, session: Session, *, sample=None) -> ReturnPanel:
     panel = load_returns(
         session,
         body.instrument_ids,
@@ -44,7 +48,17 @@ def _load_panel(body: AnalyticsRequest, session: Session) -> ReturnPanel:
         start_date=body.start_date,
         end_date=body.end_date,
     )
+    if sample is not None:
+        if history_sha256(panel) != sample["history_sha256"]:
+            raise HTTPException(
+                409, "Историческая панель изменилась. Создайте Bootstrap-выборки снова."
+            )
+        panel = replace(panel, returns=panel.returns.loc[sample["start"] : sample["end"]].copy())
     panel = load_control_panel(session, panel, body.portfolio_controls.model_dump())
+    if sample is not None and len(panel.returns) != sample["observations"]:
+        raise HTTPException(
+            409, "Хедж сокращает сохранённый период. Создайте выборки для нового общего периода."
+        )
     panel = attach_references(
         session,
         panel,
@@ -56,9 +70,11 @@ def _load_panel(body: AnalyticsRequest, session: Session) -> ReturnPanel:
     return panel
 
 
-def _submit(body: AnalyticsRequest, request: Request, session: Session, kind: str) -> dict:
+def _submit(
+    body: AnalyticsRequest, request: Request, session: Session, kind: str, *, sample=None
+) -> dict:
     try:
-        panel = _load_panel(body, session)
+        panel = _load_panel(body, session, sample=sample)
         options = body.estimator_options()
         panel = numbered_groups(panel, body.asset_groups)
         constraints = build_constraints(
@@ -125,7 +141,9 @@ def _submit(body: AnalyticsRequest, request: Request, session: Session, kind: st
                 random_seed=body.random_seed,
             )
             if kind == "bootstrap":
-                options["include_paired_comparison"] = body.include_paired_comparison
+                options["include_paired_comparison"] = (
+                    sample is not None or body.include_paired_comparison
+                )
                 options["target_return"] = body.target_return
                 options["user_weights"] = body.user_weights
                 options["include_efficiency_robustness"] = body.include_efficiency_robustness
@@ -149,9 +167,17 @@ def _submit(body: AnalyticsRequest, request: Request, session: Session, kind: st
                 )
         options["_api_request"] = body.model_dump(mode="json")
         options["_api_request"].pop("bootstrap_control_cache", None)
+        options["_api_request"].pop("sample_id", None)
         if kind == "bootstrap":
             # Preserve the effective default when this full request is replayed.
             options["_api_request"]["bootstrap_objectives"] = options["objectives"]
+        if sample is not None:
+            sample_id = sample["sample_id"]
+            options["_bootstrap_sample_id"] = sample_id
+            options["_bootstrap_indices_file"] = (
+                request.app.state.bootstrap_samples_dir / sample_id / "indices.npy"
+            )
+            options["_api_request"]["include_paired_comparison"] = True
         return request.app.state.analytics_jobs.submit(panel, kind, options)
     except AnalyticsError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -256,6 +282,61 @@ def bootstrap(body: AnalyticsRequest, request: Request, session: DatabaseSession
     return _submit(body, request, session, "bootstrap")
 
 
+@router.post("/bootstrap-samples", response_model=JobRead, status_code=202)
+def bootstrap_samples(body: BootstrapSamplesRequest, request: Request, session: DatabaseSession):
+    try:
+        panel = load_returns(
+            session,
+            body.instrument_ids,
+            currency=body.currency,
+            start_date=body.start_date,
+            end_date=body.end_date,
+        )
+        history = history_sha256(panel)
+        if body.hedge_ids:
+            # Only hedge coverage determines the common period during index generation.
+            panel = load_control_panel(
+                session,
+                panel,
+                {
+                    "mode": "trend",
+                    "hedge_weights": dict.fromkeys(body.hedge_ids, 1.0),
+                },
+            )
+        bootstrap_folds(len(panel.returns), body.cv_folds, "sample")
+        spec = sample_spec(
+            panel,
+            history,
+            bootstrap_iterations=body.bootstrap_iterations,
+            cv_folds=body.cv_folds,
+            expected_block_length=body.expected_block_length,
+            seed=body.random_seed,
+        )
+        return request.app.state.analytics_jobs.submit(
+            None,
+            "bootstrap-samples",
+            {
+                "directory": request.app.state.bootstrap_samples_dir,
+                "spec": spec,
+            },
+        )
+    except AnalyticsError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except JobCapacityError as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": "5"}) from exc
+
+
+@router.post("/bootstrap-analysis", response_model=JobRead, status_code=202)
+def bootstrap_analysis(body: BootstrapAnalysisRequest, request: Request, session: DatabaseSession):
+    sample = read_sample_spec(request.app.state.bootstrap_samples_dir, body.sample_id)
+    if sample is None or any(
+        sample[key] != getattr(body, key)
+        for key in ("bootstrap_iterations", "cv_folds", "expected_block_length", "random_seed")
+    ):
+        raise HTTPException(409, "Для указанных параметров нужны сохранённые Bootstrap-выборки.")
+    return _submit(body, request, session, "bootstrap", sample=sample)
+
+
 @router.post("/resampled-frontier", response_model=JobRead, status_code=202)
 def resampled_frontier(
     body: ResampledFrontierRequest, request: Request, session: DatabaseSession
@@ -307,6 +388,13 @@ def bootstrap_downside_sensitivity(
     body: BootstrapTrendSensitivityRequest, request: Request
 ) -> dict:
     return _bootstrap_sensitivity(body, request, mode="downside_vol")
+
+
+@router.post("/bootstrap-combined-sensitivity", response_model=JobRead, status_code=202)
+def bootstrap_combined_sensitivity(
+    body: BootstrapTrendSensitivityRequest, request: Request
+) -> dict:
+    return _bootstrap_sensitivity(body, request, mode="trend_tv")
 
 
 def _bootstrap_sensitivity(body, request, *, mode):

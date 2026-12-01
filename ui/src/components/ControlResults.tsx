@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Plot from "./Plot";
 import DownsideSensitivity from "./DownsideSensitivity";
+import CombinedControlsResults from "./CombinedControlsResults";
 import HistoricalTrendTable from "./HistoricalTrendTable";
 import { hasCompleteAssetTrendMetrics } from "../lib/validation";
 import PortfolioPathCharts from "./PortfolioPathCharts";
@@ -110,6 +111,16 @@ export default function ControlResults({
   const taxed = !!result.simulation_settings?.capital_gains_tax_rate;
   const side = gross ? "gross" : "net";
   const tv = c.config.downside_vol;
+  const combined = c.config.mode === "trend_tv";
+  const usingTv = combined || c.config.mode === "downside_vol";
+  const satelliteShare: number = c.config.satellite_share ?? 1;
+  const destination =
+    combined || c.config.mode === "trend"
+      ? c.config.trend?.destination
+      : tv?.destination;
+  const hedgeShares = c.controlled.signal_history.map(
+    (signal: { hedge_allocation: number }) => signal.hedge_allocation,
+  ) as number[];
   const annualized = c.baseline.annualized_commissions != null;
   const costKeys = Object.keys(costLabels).filter(
     (key) =>
@@ -270,11 +281,12 @@ export default function ControlResults({
           }))}
         layout={{ yaxis: { tickformat: ".0%" } }}
       />
-      {c.config.mode === "downside_vol" && tv?.tv_mode === "per_asset" && (
+      {usingTv && tv?.tv_mode === "per_asset" && (
         <>
           <p className="hint">
             Per-Asset TV ·{" "}
-            {tv.destination === "remaining"
+            {(combined ? c.config.trend.destination : tv.destination) ===
+            "remaining"
               ? "Remaining Assets"
               : "Hedge Portfolio"}{" "}
             · {tv.lookback_months} мес. Экспозиция рассчитывается от
@@ -312,18 +324,20 @@ export default function ControlResults({
           />
         </>
       )}
-      {c.config.mode === "downside_vol" && tv?.tv_mode !== "per_asset" && (
+      {usingTv && tv?.tv_mode !== "per_asset" && (
         <>
           <p className="hint">
             Нисходящая волатильность годовая: рассчитана по последним{" "}
-            {c.config.downside_vol.lookback_months} месяцам исходного портфеля с
-            фиксированными весами. Alpha — доля исходного портфеля на следующий
-            месяц.
+            {tv.lookback_months} месяцам{" "}
+            {combined
+              ? "активной рискованной части"
+              : "исходного портфеля с фиксированными весами"}
+            . Alpha — коэффициент экспозиции по сигналу TV на следующий месяц.
           </p>
           <Plot
             title="Downside volatility и экспозиция"
             data={[
-              "alpha",
+              combined ? "tv_alpha" : "alpha",
               "downside_volatility",
               "target_downside_volatility",
             ].map((k) => ({
@@ -331,29 +345,63 @@ export default function ControlResults({
               mode: "lines",
               name: k,
               x: c.months,
-              y: c.controlled.signal_history.map((s: any) => s[k]),
+              y: c.controlled.signal_history.map((s: any) =>
+                k === "alpha" ? (s.satellite_alpha ?? s.alpha) : s[k],
+              ),
             }))}
           />
         </>
       )}
       <Plot
-        title="Целевая доля: исходный портфель и хедж"
-        data={["alpha", "hedge_allocation"].map((k) => ({
+        title="Целевые доли Core и Satellite"
+        data={[
+          { name: "Core", y: hedgeShares.map(() => 1 - satelliteShare) },
+          {
+            name: "Satellite в основных активах",
+            y: hedgeShares.map((hedge) => satelliteShare - hedge),
+          },
+          { name: "Satellite в хедже", y: hedgeShares },
+        ].map(({ name, y }) => ({
           type: "scatter",
           mode: "lines",
-          name: k === "alpha" ? "Исходный портфель" : "Хедж",
+          stackgroup: "sleeves",
+          name,
           x: c.months,
-          y: c.controlled.signal_history.map((s: any) => s[k]),
+          y,
+          customdata: y,
+          hovertemplate: "%{fullData.name}: %{customdata:.1%}<extra></extra>",
         }))}
         layout={{ yaxis: { tickformat: ".0%" } }}
       />
+      {destination === "remaining" && (
+        <p className="hint">
+          Remaining Assets меняет веса внутри Satellite. Если есть активы,
+          которым можно передать капитал, доля хеджа остаётся нулевой.
+        </p>
+      )}
       {c.downside_sensitivity && (
         <DownsideSensitivity sensitivity={c.downside_sensitivity} side={side} />
       )}
-      {c.config.mode === "trend" && (
+      {combined && (
+        <CombinedControlsResults
+          comparison={c.combined_comparison}
+          sensitivity={c.combined_sensitivity}
+          side={side}
+        />
+      )}
+      {combined && c.combined_sensitivity_error && (
+        <p className="warning">
+          Чувствительность Trend Following + TV: {c.combined_sensitivity_error}
+        </p>
+      )}
+      {(c.config.mode === "trend" || combined) && (
         <Plot
           title="SMA/Momentum: активные сигналы"
-          data={Object.keys(c.config.trend.asset_rules).map((a) => ({
+          data={Object.keys(
+            combined
+              ? (c.controlled.signal_history[0]?.signals ?? {})
+              : c.config.trend.asset_rules,
+          ).map((a) => ({
             type: "scatter",
             mode: "lines",
             name: name(a),

@@ -39,7 +39,7 @@ it.each(["downside_vol", "trend"])(
     if (!parsed.success)
       expect(
         parsed.error.issues.some((i) =>
-          i.message.includes("пассивного портфеля и Target Volatility"),
+          i.message.includes("пассивного портфеля, Target Volatility"),
         ),
       ).toBe(true);
     const historical = structuredClone(result);

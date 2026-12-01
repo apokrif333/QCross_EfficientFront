@@ -14,7 +14,7 @@ export default function PortfolioTable({
   historicalSharpeOnly = false,
   showAnnualCosts = true,
 }: {
-  rows: { label: string; portfolio: Portfolio }[];
+  rows: { label: string; portfolio: Portfolio; weightsLabel?: string }[];
   instruments: Instrument[];
   onSelect?: (p: Portfolio, label: string) => void;
   historicalSharpeOnly?: boolean;
@@ -52,7 +52,7 @@ export default function PortfolioTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ label, portfolio: p }) => (
+          {rows.map(({ label, portfolio: p, weightsLabel }) => (
             <tr key={label}>
               <td>
                 <button
@@ -119,9 +119,10 @@ export default function PortfolioTable({
                   ))
                 ) : (
                   <span>
-                    {p.status === "historical_path"
-                      ? "Динамические веса"
-                      : p.status}
+                    {weightsLabel ??
+                      (p.status === "historical_path"
+                        ? "Динамические веса"
+                        : p.status)}
                   </span>
                 )}
               </td>

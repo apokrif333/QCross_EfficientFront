@@ -108,7 +108,7 @@ def analyze_cross_validation(
     )
     constraints, estimate, mean, covariance = prepare(panel, cv_folds=cv_folds, **options)
     fixed_user_weights = user_allocation(panel.assets, user_weights) if user_weights else None
-    controls_enabled = panel.control_config.get("mode", "none") != "none"
+    controls_enabled = panel.controls_enabled
     original_risk = None
     if controls_enabled and objective == "max_return_at_user_risk":
         original_risk = compare_controls(panel, user_weights, record_history=False)["controlled"][

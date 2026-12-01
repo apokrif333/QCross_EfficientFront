@@ -11,6 +11,7 @@ from app.analytics.bootstrap_metrics import (
     simulation_metrics,
     summarize_bootstrap_portfolio,
 )
+from app.analytics.bootstrap_samples import index_offsets, read_indices
 from app.analytics.constraints import user_allocation
 from app.analytics.control_cache import indices_hash
 from app.analytics.cross_validation import period_description
@@ -25,7 +26,7 @@ from app.analytics.paired_comparison import (
     summarize,
     validation_frontier,
 )
-from app.analytics.portfolio_controls import compare_controls
+from app.analytics.portfolio_controls import compare_controls, controlled_train_volatilities
 from app.analytics.portfolio_simulator import TRADING_METRICS
 from app.analytics.provenance import reproducible
 from app.analytics.references import differential_moments
@@ -161,6 +162,52 @@ def _compact_parameters(parameters):
     return {k: v for k, v in parameters.items() if k not in {"grid", "nll_scores", "split_periods"}}
 
 
+def _bootstrap_draws(
+    panel, user_weights, splits, block, seed, iterations, *, batch_control_risk, indices_file
+):
+    def generation(iteration):
+        if indices_file is None:
+            return list(bootstrap_generation(splits, block, seed, iteration))
+        row = stored[iteration]
+        return list(
+            zip(
+                np.split(row[:n_train], train_offsets[1:-1]),
+                np.split(row[n_train:], valid_offsets[1:-1]),
+                strict=True,
+            )
+        )
+
+    if indices_file is not None:
+        train_offsets, valid_offsets = index_offsets(splits)
+        n_train = train_offsets[-1]
+        stored = read_indices(
+            indices_file, iterations=iterations, width=n_train + valid_offsets[-1]
+        )
+    if not batch_control_risk:
+        for iteration in range(iterations):
+            yield generation(iteration), [None] * len(splits)
+        return
+
+    # Bound the working arrays for each fold while amortizing the monthly execution loop.
+    batch_size = max(1, min(64, 1_000_000 // panel.control_returns.size))
+    for start in range(0, iterations, batch_size):
+        draws = [
+            generation(iteration) for iteration in range(start, min(start + batch_size, iterations))
+        ]
+        fold_risks = []
+        for (source, _), fold_draws in zip(splits, zip(*draws, strict=True), strict=True):
+            indices = np.stack([train for train, _ in fold_draws])
+            try:
+                vols = controlled_train_volatilities(
+                    panel, user_weights, indices, calendar_start=int(source[0])
+                )
+                fold_risks.append([float(v) if np.isfinite(v) else None for v in vols])
+            except (AnalyticsError, np.linalg.LinAlgError):
+                # Let the per-draw path isolate the failure and report its original reason.
+                fold_risks.append([None] * len(draws))
+        yield from zip(draws, zip(*fold_risks, strict=True), strict=True)
+
+
 def _fit_bootstrap_fold(
     panel,
     train,
@@ -175,6 +222,8 @@ def _fit_bootstrap_fold(
     folds,
     controls_enabled,
     calendar_start,
+    training_risk=None,
+    realized_passive_risk=False,
 ):
     values = panel.values[train]
     settings = {"folds": folds, "target": "auto" if method == "cv_linear" else "identity"}
@@ -201,9 +250,16 @@ def _fit_bootstrap_fold(
             else {}
         ),
     }
-    risk_limit = None
+    risk_limit = training_risk
     control_error = None
-    if controls_enabled and "max_return_at_user_risk" in objectives:
+    if realized_passive_risk and not controls_enabled and "max_return_at_user_risk" in objectives:
+        risk_limit = fixed_portfolio_metrics(
+            values,
+            fixed_weights,
+            training_rf,
+            **panel.path_options(train, synthetic=True, calendar_start=calendar_start),
+        )["annualized_volatility"]
+    if risk_limit is None and controls_enabled and "max_return_at_user_risk" in objectives:
         try:
             risk_limit = compare_controls(
                 panel,
@@ -230,6 +286,13 @@ def _fit_bootstrap_fold(
                     user_weights=fixed_weights,
                     user_risk_limit=risk_limit,
                 )
+                if (
+                    objective == "max_return_at_user_risk"
+                    and realized_passive_risk
+                    and not controls_enabled
+                    and "risk_budget_source" in result.diagnostics
+                ):
+                    result.diagnostics["risk_budget_source"] = "passive_training_path"
         except (AnalyticsError, np.linalg.LinAlgError) as exc:
             result = OptimizationResult("solver_failed", None, {"reason": str(exc)})
         solutions[objective] = result
@@ -333,6 +396,8 @@ def analyze_bootstrap(
     include_efficiency_robustness: bool = True,
     include_paired_comparison: bool = True,
     _sample_indices: list[np.ndarray] | None = None,
+    _bootstrap_indices_file=None,
+    _bootstrap_sample_id: str | None = None,
     **options,
 ) -> dict:
     _validate_settings(bootstrap_iterations, expected_block_length, random_seed)
@@ -354,7 +419,7 @@ def analyze_bootstrap(
     # Descriptive history only; no selected estimator or optimizer is fit on full history.
     constraints, descriptive, _, _ = prepare(panel, **{**options, "covariance_method": "sample"})
     fixed_weights = user_allocation(panel.assets, user_weights) if user_weights else None
-    controls_enabled = panel.control_config.get("mode", "none") != "none"
+    controls_enabled = panel.controls_enabled
     if fixed_weights is None and (controls_enabled or "max_return_at_user_risk" in objectives):
         raise AnalyticsError("Portfolio controls and My Portfolio require explicit user weights.")
     if "max_return_at_user_risk" in objectives:
@@ -384,8 +449,21 @@ def analyze_bootstrap(
     validation_mean = np.zeros(len(panel.assets))
     validation_covariance = np.zeros((len(panel.assets), len(panel.assets)))
 
-    for iteration in range(bootstrap_iterations):
-        draws = list(bootstrap_generation(splits, expected_block_length, random_seed, iteration))
+    generations_with_risk = _bootstrap_draws(
+        panel,
+        user_weights,
+        splits,
+        expected_block_length,
+        random_seed,
+        bootstrap_iterations,
+        indices_file=_bootstrap_indices_file,
+        batch_control_risk=(
+            controls_enabled
+            and panel.control_returns is not None
+            and comparison_objective in fitted
+        ),
+    )
+    for iteration, (draws, training_risks) in enumerate(generations_with_risk):
         valid = np.concatenate([indices for _, indices in draws])
         if _sample_indices is not None:
             _sample_indices.append(valid.astype(np.uint16))
@@ -412,6 +490,8 @@ def analyze_bootstrap(
                     cv_folds,
                     controls_enabled,
                     int(splits[fold - 1][0][0]),
+                    training_risks[fold - 1],
+                    _bootstrap_indices_file is not None,
                 )
             except (AnalyticsError, np.linalg.LinAlgError) as exc:
                 diagnostics = {"reason": str(exc)}
@@ -585,6 +665,7 @@ def analyze_bootstrap(
         "portfolio_evaluation": "continuous_concatenated_validation",
         "objectives": results,
         "portfolio_control_samples": control_samples,
+        **({"bootstrap_sample_id": _bootstrap_sample_id} if _bootstrap_sample_id else {}),
         "passive_portfolio_metrics": summarize_bootstrap_portfolio(
             [
                 {"portfolio_metrics": simulation_metrics(s["baseline"]) if "baseline" in s else {}}
@@ -643,7 +724,7 @@ def analyze_resampled_frontier(
     started = time.perf_counter()
     constraints, estimate, mean, covariance = prepare(panel, **options)
     fixed_user_weights = user_allocation(panel.assets, user_weights)
-    controls_enabled = panel.control_config.get("mode", "none") != "none"
+    controls_enabled = panel.controls_enabled
     if controls_enabled:
         from app.analytics.portfolio_controls import compare_controls
     from app.analytics.control_cache import (

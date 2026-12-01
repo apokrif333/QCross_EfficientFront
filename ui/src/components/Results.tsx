@@ -34,6 +34,7 @@ import PairedComparisonView from "./PairedComparisonView";
 import PairedDifferenceHistogram from "./PairedDifferenceHistogram";
 import BootstrapTrendSensitivity from "./BootstrapTrendSensitivity";
 import DownsideSensitivity from "./DownsideSensitivity";
+import CombinedControlsResults from "./CombinedControlsResults";
 
 const AXES = {
   xaxis: { title: { text: "Годовая волатильность" }, tickformat: ".1%" },
@@ -635,6 +636,7 @@ export function FrontierView({
             },
             {
               label: "Портфель (под управлением)",
+              weightsLabel: `Динамические веса · Satellite ${percent(control.config?.satellite_share ?? calculation.request.portfolio_controls?.satellite_share ?? 1, 0)}`,
               portfolio: historicalPortfolio(
                 control.controlled[controlGross ? "gross" : "net"],
                 control.controlled.net_wealth,
@@ -933,6 +935,9 @@ export function CVView({
         value={r.paired_comparison}
         instruments={instruments}
       />
+      {r.combined_comparison && (
+        <CombinedControlsResults comparison={r.combined_comparison} />
+      )}
       {r.paired_comparison &&
         r.objective &&
         r.objective !== "max_return_at_user_risk" && (
@@ -1100,8 +1105,11 @@ export function BootstrapView({
   const [comparePassive, setComparePassive] = useState(false);
   const o = r.objectives[objective] ?? Object.values(r.objectives)[0];
   const controlSamples = r.portfolio_control_samples;
+  const control = r.reproducibility.api_request?.portfolio_controls;
   const downside =
-    r.reproducibility.api_request?.portfolio_controls?.mode === "downside_vol";
+    control?.mode === "downside_vol" && control.satellite_share !== 0;
+  const combined =
+    control?.mode === "trend_tv" && control.satellite_share !== 0;
   const canComparePassive =
     o === r.objectives.max_return_at_user_risk && !!controlSamples?.length;
   const showPassive = canComparePassive && comparePassive;
@@ -1253,7 +1261,23 @@ export function BootstrapView({
         <BootstrapPortfolioMetrics result={r} passive />
       )}
       {joined && <BootstrapPortfolioMetrics result={r} objective={o} />}
-      {downside ? (
+      {combined ? (
+        <>
+          <CombinedControlsResults
+            key={r.sample_fingerprint}
+            sensitivity={r.combined_sensitivity}
+          />
+          {!r.combined_sensitivity && onCalculateSensitivity && (
+            <button
+              type="button"
+              disabled={sensitivityBusy}
+              onClick={onCalculateSensitivity}
+            >
+              Рассчитать чувствительность Trend Following + TV
+            </button>
+          )}
+        </>
+      ) : downside ? (
         r.downside_sensitivity ? (
           <DownsideSensitivity
             key={r.sample_fingerprint}

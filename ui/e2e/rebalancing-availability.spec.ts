@@ -33,13 +33,13 @@ test("rebalancing supports passive portfolios and both TV modes", async ({
   });
   await expect(
     page.getByText(
-      "Оптимизация ребалансировки доступна для пассивного портфеля и Target Volatility.",
+      "Оптимизация ребалансировки доступна для пассивного портфеля, Target Volatility и Trend Following + TV.",
       { exact: true },
     ),
   ).toBeVisible();
   await expect(calculate).toBeEnabled();
   const mode = page
-    .getByRole("region", { name: "Управление портфелем" })
+    .getByRole("region", { name: "Управление портфелем (Satellite)" })
     .getByRole("combobox", { name: "Режим", exact: true });
   await mode.selectOption("downside_vol");
   const tv = page.getByRole("combobox", { name: "Режим TV" });
@@ -49,6 +49,9 @@ test("rebalancing supports passive portfolios and both TV modes", async ({
   await page
     .getByRole("combobox", { name: "Перераспределение капитала" })
     .selectOption("remaining");
+  await expect(calculate).toBeEnabled();
+  await mode.selectOption("trend_tv");
+  await expect(tv).toHaveValue("per_asset");
   await expect(calculate).toBeEnabled();
   await mode.selectOption("trend");
   await expect(calculate).toBeDisabled();

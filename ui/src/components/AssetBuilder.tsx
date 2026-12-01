@@ -188,7 +188,7 @@ export default function AssetBuilder({
     >
       <div className="section-heading">
         <div>
-          <h2>Активы и ваш портфель</h2>
+          <h2>Активы и ваш портфель (Core)</h2>
           <p>
             2–15 инструментов · USD · аллокация 100% или 0% для расчёта без
             пользовательского портфеля

@@ -20,11 +20,67 @@ from app.analytics.provenance import panel_provenance
 
 TREND_LOOKBACKS = range(1, 37)
 DOWNSIDE_STRATEGIES = ("portfolio", "per_asset_hedge", "per_asset_remaining")
+TV_TRADING_THRESHOLD = 0.1
+
+
+def _accept_asset_exposure(raw, accepted, threshold, *, entry=False):
+    changed = np.abs(raw - accepted) >= threshold - 1e-12
+    return np.where(entry | changed, raw, accepted)
+
+
+def gate_asset_exposure(raw, active=None, threshold=TV_TRADING_THRESHOLD):
+    """Carry the last accepted exposure along each path, restarting on a trend entry."""
+    applied = np.empty_like(raw)
+    accepted = np.ones(raw.shape[1:], dtype=raw.dtype)
+    if active is None:
+        for m, candidate in enumerate(raw):
+            accepted = _accept_asset_exposure(candidate, accepted, threshold)
+            applied[m] = accepted
+    else:
+        previous_active = np.ones(active.shape[1:], dtype=bool)
+        for m, (candidate, trend) in enumerate(zip(raw, active, strict=True)):
+            accepted = _accept_asset_exposure(
+                candidate, accepted, threshold, entry=trend & ~previous_active
+            )
+            applied[m] = accepted
+            previous_active = trend
+    return applied
+
+
+def _raw_asset_exposure(downside, target):
+    return np.divide(target, downside, out=np.ones_like(downside), where=downside > target)
 
 
 def _sma_active(window):
     peak = window.max(axis=-1)
     return np.exp(window[..., -1] - peak) >= np.exp(window - peak[..., None]).mean(axis=-1)
+
+
+def _log_prices(values):
+    with np.errstate(divide="ignore"):
+        return np.concatenate((np.zeros_like(values[:1]), np.cumsum(np.log1p(values), axis=0)))
+
+
+def trend_states(prices, assets, rules):
+    """End-of-month trend states, using the same TRI and warm-up as TrendTarget."""
+    active = np.ones(prices[1:].shape, dtype=bool)
+    for i, asset in enumerate(assets):
+        rule = rules.get(asset)
+        if not rule or rule["indicator"] == "disabled":
+            continue
+        period = rule.get("lookback_months", 12)
+        if period >= len(prices):
+            continue
+        price = prices[..., i]
+        current = price[period:]
+        if rule["indicator"] == "momentum":
+            enabled = current >= price[:-period]
+        else:
+            windows = np.lib.stride_tricks.sliding_window_view(price[1:], period, axis=0)
+            with np.errstate(invalid="ignore"):
+                enabled = _sma_active(windows)
+        active[period - 1 :, ..., i] = np.isfinite(current) & enabled
+    return active
 
 
 def _trend_weights(base, hedge, active, destination):
@@ -70,13 +126,11 @@ class DownsideTarget:
         return alpha * self.base + (1 - alpha) * self.hedge
 
 
-def _per_asset_weights(base, hedge, downside, target, destination):
-    eligible = downside <= target
-    alpha = np.divide(target, downside, out=np.ones_like(downside), where=~eligible)
+def _per_asset_weights(base, hedge, alpha, destination):
     desired = base * alpha
     released = (base * (1 - alpha)).sum(axis=-1, keepdims=True)
     if destination == "remaining":
-        recipient_weights = base * eligible
+        recipient_weights = base * (alpha == 1)
         recipient_total = recipient_weights.sum(axis=-1, keepdims=True)
         shares = np.divide(
             recipient_weights,
@@ -85,8 +139,8 @@ def _per_asset_weights(base, hedge, downside, target, destination):
             where=recipient_total > 0,
         )
         use_hedge = recipient_total == 0
-        return desired + released * (shares + use_hedge * hedge), alpha, released * use_hedge
-    return desired + released * hedge, alpha, released
+        return desired + released * (shares + use_hedge * hedge), released * use_hedge
+    return desired + released * hedge, released
 
 
 class PerAssetDownsideTarget:
@@ -97,6 +151,7 @@ class PerAssetDownsideTarget:
         self.included = self.base > 0
         self.target, self.destination = target, destination
         self.history = deque(maxlen=lookback)
+        self.alpha = np.ones_like(self.base)
         self.diagnostics = {}
 
     def __call__(self, state):
@@ -105,18 +160,26 @@ class PerAssetDownsideTarget:
         downside = (
             np.sqrt(12 * np.mean(self.history, axis=0)) if ready else np.zeros_like(self.base)
         )
-        desired, alpha, hedge = _per_asset_weights(
-            self.base, self.hedge, downside, self.target, self.destination
-        )
+        raw = _raw_asset_exposure(downside, self.target)
+        self.alpha = _accept_asset_exposure(raw, self.alpha, TV_TRADING_THRESHOLD)
+        desired, hedge = _per_asset_weights(self.base, self.hedge, self.alpha, self.destination)
         self.diagnostics = {
             "alpha": 1 - float(hedge[0]),
             "hedge_allocation": float(hedge[0]),
             "warmup": not ready,
             "target_downside_volatility": self.target,
             "asset_signals": {
-                asset: {"downside_volatility": float(dv) if ready else None, "alpha": float(a)}
-                for asset, dv, a in zip(
-                    self.assets, downside[self.included], alpha[self.included], strict=True
+                asset: {
+                    "downside_volatility": float(dv) if ready else None,
+                    "alpha": float(applied),
+                    "raw_alpha": float(candidate),
+                }
+                for asset, dv, applied, candidate in zip(
+                    self.assets,
+                    downside[self.included],
+                    self.alpha[self.included],
+                    raw[self.included],
+                    strict=True,
                 )
             },
         }
@@ -204,7 +267,43 @@ def control_inputs(panel, user_weights, indices=None):
     return values, signal_values, base, hedge, rf, list(frame.columns)
 
 
-def control_target(config, base, hedge, assets):
+def blend_satellite_targets(base, managed, share):
+    """Blend aggregate targets after signals and redistribution, before execution."""
+    if share == 1:
+        return managed
+    if share == 0:
+        return np.broadcast_to(base, managed.shape)
+    return base + share * (managed - base)
+
+
+class SatelliteTarget:
+    def __init__(self, provider, base, share):
+        self.provider, self.base, self.share = provider, base, share
+        self.diagnostics = {}
+
+    def __call__(self, state):
+        managed = self.provider(state)
+        self.diagnostics = self.provider.diagnostics.copy()
+        hedge = self.diagnostics["hedge_allocation"] * self.share
+        self.diagnostics.update(
+            satellite_alpha=self.diagnostics["alpha"], hedge_allocation=hedge, alpha=1 - hedge
+        )
+        return blend_satellite_targets(self.base, managed, self.share)
+
+
+def control_target(config, base, hedge, assets, nominal=None):
+    share = config.get("satellite_share", 1)
+    if share == 0:
+        return None
+    provider = _managed_target(config, base, hedge, assets, nominal)
+    return provider if share == 1 else SatelliteTarget(provider, base, share)
+
+
+def _managed_target(config, base, hedge, assets, nominal):
+    if config["mode"] == "trend_tv":
+        from app.analytics.combined_controls import CombinedTarget
+
+        return CombinedTarget(config, base, hedge, assets, nominal)
     if config["mode"] == "downside_vol":
         params = config["downside_vol"]
         target, lookback = params["target_annual"], params["lookback_months"]
@@ -229,7 +328,7 @@ def compare_controls(
     synthetic=False,
     calendar_start=0,
 ):
-    if panel.control_config.get("mode", "none") == "none":
+    if not panel.controls_enabled:
         return None
     values, signal_values, base, hedge, rf, assets = control_inputs(panel, user_weights, indices)
     if sampled_risk_free is not None:
@@ -239,11 +338,31 @@ def compare_controls(
         "record_history": record_history,
         "policy": policy,
     }
-    provider = control_target(panel.control_config, base, hedge, assets)
+    provider = control_target(panel.control_config, base, hedge, assets, signal_values)
     baseline = simulate_portfolio(values, base, rf, **settings)
     controlled = simulate_portfolio(
         values, base, rf, target_provider=provider, signal_returns=signal_values, **settings
     )
+    comparison = {}
+    if panel.control_config["mode"] == "trend_tv" and record_history:
+        from app.analytics.combined_controls import comparison_row
+
+        managed_provider = provider.provider if isinstance(provider, SatelliteTarget) else provider
+        try:
+            comparison["strategy_metrics"] = comparison_row(
+                panel.control_config,
+                values,
+                signal_values,
+                base,
+                hedge,
+                rf,
+                panel.path_options(indices, synthetic=synthetic, calendar_start=calendar_start),
+                baseline,
+                controlled,
+                managed_provider.path.active,
+            )
+        except AnalyticsError as exc:
+            comparison["strategy_comparison_error"] = str(exc)
     if not record_history:
         keys = ("net", "gross", "tax_insolvent", *TRADING_METRICS)
         baseline = {k: baseline[k] for k in keys}
@@ -256,6 +375,7 @@ def compare_controls(
         "baseline": baseline,
         "controlled": controlled,
         "interpretation": "Exposure scaling is not a guaranteed realized risk cap.",
+        **comparison,
     }
 
 
@@ -292,7 +412,8 @@ def _bootstrap_trend_signals(values, assets, rules):
 
 def has_enabled_trend_rules(panel, user_weights):
     return (
-        panel.control_config.get("mode") == "trend"
+        panel.controls_enabled
+        and panel.control_config.get("mode") == "trend"
         and bool(user_weights)
         and bool(_enabled_trend_rules(panel.control_config["trend"]["asset_rules"], user_weights))
     )
@@ -303,20 +424,21 @@ def downside_target_paths(signal_paths, base, hedge, candidates):
     squared = np.minimum(signal_paths, 0) ** 2
     portfolio_squared = np.minimum(signal_paths @ base, 0) ** 2
     paths = np.broadcast_to(base, (*signal_paths.shape[:-1], len(candidates), len(base))).copy()
+    asset_candidates = [
+        (i, target, lookback, strategy.removeprefix("per_asset_"))
+        for i, (strategy, target, lookback) in enumerate(candidates)
+        if strategy.startswith("per_asset_")
+    ]
+    raw_assets = np.ones((*signal_paths.shape[:-1], len(asset_candidates), len(base)))
     for lookback in {lookback for _, _, lookback in candidates if lookback is not None}:
         if lookback > len(signal_paths):
             continue
-        asset_downside = np.sqrt(
-            12 * np.lib.stride_tricks.sliding_window_view(squared, lookback, axis=0).mean(-1)
-        )
         portfolio_downside = np.sqrt(
             12
             * np.lib.stride_tricks.sliding_window_view(portfolio_squared, lookback, axis=0).mean(-1)
         )
         for i, (strategy, target, period) in enumerate(candidates):
-            if period != lookback:
-                continue
-            if strategy == "portfolio":
+            if period == lookback and strategy == "portfolio":
                 raw = np.divide(
                     target,
                     portfolio_downside,
@@ -325,12 +447,62 @@ def downside_target_paths(signal_paths, base, hedge, candidates):
                 )
                 steps = DownsideTarget.EXPOSURE_STEPS
                 alpha = (np.floor(raw * steps + 0.5 + 1e-12) / steps)[..., None]
-                desired = alpha * base + (1 - alpha) * hedge
-            else:
-                destination = "remaining" if strategy == "per_asset_remaining" else "hedge"
-                desired, _, _ = _per_asset_weights(base, hedge, asset_downside, target, destination)
-            paths[lookback - 1 :, ..., i, :] = desired
+                paths[lookback - 1 :, ..., i, :] = alpha * base + (1 - alpha) * hedge
+        if any(period == lookback for _, _, period, _ in asset_candidates):
+            asset_downside = np.sqrt(
+                12 * np.lib.stride_tricks.sliding_window_view(squared, lookback, axis=0).mean(-1)
+            )
+            for j, (_, target, period, _) in enumerate(asset_candidates):
+                if period == lookback:
+                    raw_assets[lookback - 1 :, ..., j, :] = _raw_asset_exposure(
+                        asset_downside, target
+                    )
+    if asset_candidates:
+        applied = gate_asset_exposure(raw_assets)
+        for j, (i, _, _, destination) in enumerate(asset_candidates):
+            paths[..., i, :], _ = _per_asset_weights(base, hedge, applied[..., j, :], destination)
     return paths
+
+
+def controlled_train_volatilities(panel, user_weights, indices, *, calendar_start):
+    """Evaluate one Train fold across draws sharing its calendar, each with its own history."""
+    values, signals, base, hedge, _, assets = control_inputs(panel, user_weights)
+    config = panel.control_config
+    sampled = values[indices].swapaxes(0, 1)
+    nominal = sampled if signals is values else signals[indices].swapaxes(0, 1)
+    if config["mode"] == "trend":
+        trend = config["trend"]
+        active = trend_states(_log_prices(nominal), assets, trend["asset_rules"])
+        targets, _ = _trend_weights(base, hedge, active, trend["destination"])
+    elif config["mode"] == "trend_tv":
+        from app.analytics.combined_controls import combined_rules, combined_targets
+
+        active = trend_states(_log_prices(nominal), assets, combined_rules(config, base, assets))
+        targets = combined_targets(
+            nominal,
+            base,
+            hedge,
+            active,
+            config["downside_vol"],
+            config["trend"]["destination"],
+            threshold=config.get("trading_threshold", TV_TRADING_THRESHOLD),
+        ).weights
+    else:
+        params = config["downside_vol"]
+        strategy = (
+            f"per_asset_{params.get('destination', 'hedge')}"
+            if params.get("tv_mode") == "per_asset"
+            else "portfolio"
+        )
+        targets = downside_target_paths(
+            nominal, base, hedge, [(strategy, params["target_annual"], params["lookback_months"])]
+        )[..., 0, :]
+    options = dict(panel.path_options(indices, synthetic=True, calendar_start=calendar_start))
+    if "inflation_factors" in options:
+        options["inflation_factors"] = options["inflation_factors"].T[..., None]
+    targets = blend_satellite_targets(base, targets, config.get("satellite_share", 1))
+    metrics = simulate_target_paths(sampled, base, targets, **options)
+    return metrics[TARGET_PATH_METRICS.index("net_volatility")]
 
 
 def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=None):
@@ -355,7 +527,11 @@ def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=
         batch = indices[start : start + batch_size]
         paths = values[batch].swapaxes(0, 1)
         signals = paths if signal_values is values else signal_values[batch].swapaxes(0, 1)
-        targets = downside_target_paths(signals, base, hedge, candidates)
+        targets = blend_satellite_targets(
+            base,
+            downside_target_paths(signals, base, hedge, candidates),
+            panel.control_config.get("satellite_share", 1),
+        )
         settings = dict(panel.path_options(batch if synthetic else None, synthetic=synthetic))
         if "inflation_factors" in settings:
             factors = settings["inflation_factors"]
@@ -491,6 +667,9 @@ def analyze_bootstrap_trend_sensitivity(panel, *, user_weights, _sample_indices)
             targets, _ = _trend_weights(
                 weights[included], hedge[included], active, trend["destination"]
             )
+            targets = blend_satellite_targets(
+                weights[included], targets, panel.control_config.get("satellite_share", 1)
+            )
             metrics = simulate_target_paths(
                 paths[..., None, included],
                 weights[included],
@@ -536,7 +715,8 @@ def _trend_sensitivity(panel, user_weights, configured_path):
                     for asset, rule in enabled_rules.items()
                 },
             }
-            provider = TrendTarget(base, hedge, assets, varied_rules, trend["destination"])
+            config = {**panel.control_config, "trend": {**trend, "asset_rules": varied_rules}}
+            provider = control_target(config, base, hedge, assets)
             path = simulate_portfolio(
                 values,
                 base,
@@ -590,7 +770,7 @@ def analyze_asset_trend_sensitivity(
                     assets,
                     asset,
                     rules[asset]["indicator"],
-                    trend["destination"],
+                    panel.control_config,
                     settings,
                 ),
             }
@@ -602,7 +782,7 @@ def analyze_asset_trend_sensitivity(
 
 
 def _single_asset_sensitivity(
-    values, signal_values, hedge, rf, assets, asset_id, indicator, destination, settings
+    values, signal_values, hedge, rf, assets, asset_id, indicator, config, settings
 ):
     base = np.array([float(asset == asset_id) for asset in assets])
     included = (base > 0) | (hedge > 0)
@@ -611,13 +791,13 @@ def _single_asset_sensitivity(
     assets = [asset for asset, keep in zip(assets, included, strict=True) if keep]
     points = []
     for lookback in TREND_LOOKBACKS:
-        provider = TrendTarget(
-            base,
-            hedge,
-            assets,
-            {asset_id: {"indicator": indicator, "lookback_months": lookback}},
-            destination,
-        )
+        trend = {
+            **config["trend"],
+            "asset_rules": {
+                asset_id: {"indicator": indicator, "lookback_months": lookback},
+            },
+        }
+        provider = control_target({**config, "trend": trend}, base, hedge, assets)
         path = simulate_portfolio(
             values,
             base,
@@ -650,7 +830,7 @@ def _single_asset_sensitivity(
 
 
 def attach_control_results(panel, result, user_weights):
-    if panel.control_config.get("mode", "none") == "none":
+    if not panel.controls_enabled:
         return
     controls = result.get("portfolio_controls")
     if controls is None:
@@ -662,6 +842,15 @@ def attach_control_results(panel, result, user_weights):
         controls["downside_sensitivity"] = downside_sensitivity(
             panel, user_weights, optimized=_historical_downside_benchmark(result)
         )
+    if panel.control_config["mode"] == "trend_tv":
+        from app.analytics.combined_controls import combined_sensitivity, summarize_comparison
+
+        row = controls.pop("strategy_metrics", None)
+        controls["combined_comparison"] = summarize_comparison([row] if row else [], requested=1)
+        try:
+            controls["combined_sensitivity"] = combined_sensitivity(panel, user_weights)
+        except AnalyticsError as exc:
+            controls["combined_sensitivity_error"] = str(exc)
     if (
         panel.control_config["mode"] == "trend"
         and result.get("methodology") != "stationary_bootstrap"
@@ -678,3 +867,12 @@ def attach_control_results(panel, result, user_weights):
             )
             if "portfolio_controls" not in fold:
                 fold["portfolio_controls"] = compare_controls(panel, user_weights, indices)
+        if panel.control_config["mode"] == "trend_tv":
+            rows = [
+                control["strategy_metrics"]
+                for fold in result["folds"]
+                if (control := fold.get("portfolio_controls")) and "strategy_metrics" in control
+            ]
+            result["combined_comparison"] = summarize_comparison(
+                rows, requested=len(result["folds"])
+            )

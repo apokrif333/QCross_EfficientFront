@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type {
   ApiRequest,
   BootstrapResult,
+  BootstrapSamplesResult,
   Calculation,
   Catalog,
   CVResult,
@@ -15,9 +16,13 @@ import type {
 } from "./types";
 import { DEFAULT_REQUEST, METHODS } from "./types";
 import {
+  ApiError,
+  bootstrapSampleSettings,
   fetchCatalog,
+  generateBootstrapSamples,
   requestJson,
   runAssetTrendSensitivity,
+  runBootstrapCombinedSensitivity,
   runBootstrapDownsideSensitivity,
   runBootstrapTrendSensitivity,
   runJob,
@@ -92,6 +97,11 @@ function defaultDemoRequest(bundle: DemoBundle): ApiRequest {
     ) ?? bundle.calculations[0]
   ).request;
 }
+function demoCalculations(bundle: DemoBundle, combined = false) {
+  return bundle.calculations.filter(
+    (c) => (c.request.portfolio_controls?.mode === "trend_tv") === combined,
+  );
+}
 export default function App() {
   const [mode, setMode] = useState<Mode>("demo"),
     [tab, setTab] = useState<Tab>("Frontier");
@@ -119,6 +129,11 @@ export default function App() {
     rowsFromRequest(DEFAULT_REQUEST),
   );
   const formError = allocationError(assetRows);
+  const [bootstrapSamples, setBootstrapSamples] = useState<
+    Record<string, BootstrapSamplesResult["sample"]>
+  >({});
+  const sampleKey = JSON.stringify(bootstrapSampleSettings(request));
+  const bootstrapSample = bootstrapSamples[sampleKey];
   const adoptRequest = (next: ApiRequest) => {
     setRequest({
       ...next,
@@ -156,7 +171,8 @@ export default function App() {
     !formError &&
     request.user_weights &&
     request.portfolio_controls &&
-    request.portfolio_controls.mode !== "none"
+    request.portfolio_controls.mode !== "none" &&
+    request.portfolio_controls.satellite_share !== 0
       ? {
           user_weights: request.user_weights,
           portfolio_controls: request.portfolio_controls,
@@ -202,7 +218,7 @@ export default function App() {
         if (!active) return;
         setDemo(bundle);
         setCatalog(bundle.catalog);
-        setCalculations(bundle.calculations);
+        setCalculations(demoCalculations(bundle));
         adoptRequest(defaultDemoRequest(bundle));
       })
       .catch((e) => {
@@ -230,7 +246,16 @@ export default function App() {
       : undefined;
   const rebalancingBlocked =
     tab === "Rebalancing Optimization" &&
-    request.portfolio_controls?.mode === "trend";
+    request.portfolio_controls?.mode === "trend" &&
+    request.portfolio_controls.satellite_share !== 0;
+  function selectDemoPreset(combined: boolean) {
+    if (!demo) return;
+    const selected = demoCalculations(demo, combined);
+    if (!selected.length) return;
+    setCalculations(selected);
+    adoptRequest(defaultDemoRequest({ ...demo, calculations: selected }));
+    setTab("Frontier");
+  }
   const visible =
     tab === "Bootstrap Calibration"
       ? undefined
@@ -252,7 +277,7 @@ export default function App() {
         if (!demo) throw new Error("Demo ещё не загружен.");
         bootstrapSources.current = {};
         setCatalog(demo.catalog);
-        setCalculations(demo.calculations);
+        setCalculations(demoCalculations(demo));
         adoptRequest(defaultDemoRequest(demo));
         demoCalibrationLength.current = null;
         setLoaded(false);
@@ -300,7 +325,7 @@ export default function App() {
   }
   function changeRequest(next: ApiRequest) {
     if (mode === "demo") {
-      const found = (loaded ? calculations : demo?.calculations)?.find(
+      const found = calculations.find(
         (c) => c.request.covariance_method === next.covariance_method,
       );
       if (found) adoptRequest(found.request);
@@ -332,13 +357,19 @@ export default function App() {
     kind: Kind,
     body: ApiRequest,
     signal: AbortSignal,
+    sampleId?: string,
   ): Promise<Calculation> {
     body = {
       ...body,
       return_basis: body.return_basis ?? "nominal",
       risk_free_source: body.risk_free_source ?? "fixed_annual",
     };
-    const cvError = cvHistoryError(body, kind, commonObservations);
+    const observations = sampleId
+      ? bootstrapSample?.sample_id === sampleId
+        ? bootstrapSample.observations
+        : undefined
+      : commonObservations;
+    const cvError = cvHistoryError(body, kind, observations);
     if (cvError) throw new Error(cvError);
     let sourceJobId: string | undefined;
     const result = await runJob(
@@ -347,7 +378,8 @@ export default function App() {
       (job) => {
         if (
           job.bootstrap_trend_sensitivity_available ||
-          job.bootstrap_downside_sensitivity_available
+          job.bootstrap_downside_sensitivity_available ||
+          job.bootstrap_combined_sensitivity_available
         )
           sourceJobId = job.job_id;
         setProgress(job);
@@ -356,6 +388,7 @@ export default function App() {
       kind === "resampled-frontier"
         ? reusableControlCache(body, calculations)
         : undefined,
+      sampleId,
     );
     const calculation: Calculation = {
       id: crypto.randomUUID(),
@@ -420,17 +453,25 @@ export default function App() {
     );
     return next;
   }
-  async function addBootstrapDownsideSensitivity(
+  async function addBootstrapTvSensitivity(
     calculation: Calculation,
     jobId: string,
     signal: AbortSignal,
   ): Promise<Calculation> {
-    const { downside_sensitivity, reproducibility } =
-      await runBootstrapDownsideSensitivity(jobId, setProgress, signal);
+    const combined =
+      calculation.request.portfolio_controls?.mode === "trend_tv";
+    const payload = combined
+      ? await runBootstrapCombinedSensitivity(jobId, setProgress, signal)
+      : await runBootstrapDownsideSensitivity(jobId, setProgress, signal);
+    const { reproducibility, ...statistics } = payload;
+    const sensitivity =
+      "combined_sensitivity" in payload
+        ? payload.combined_sensitivity
+        : payload.downside_sensitivity;
     const result = calculation.result as BootstrapResult;
     if (
       result.validation_sample_fingerprint !==
-        downside_sensitivity.validation_sample_fingerprint ||
+        sensitivity.validation_sample_fingerprint ||
       result.reproducibility.reference_panel_sha256 !==
         reproducibility.reference_panel_sha256 ||
       result.reproducibility.tax_methodology !== reproducibility.tax_methodology
@@ -440,7 +481,7 @@ export default function App() {
       );
     const next = {
       ...calculation,
-      result: { ...result, downside_sensitivity },
+      result: { ...result, ...statistics },
     };
     setCalculations((records) =>
       records.map((record) => (record.id === next.id ? next : record)),
@@ -456,15 +497,16 @@ export default function App() {
     setProgress(null);
     const abort = new AbortController();
     controller.current = abort;
-    const tv = calculation.request.portfolio_controls?.mode === "downside_vol";
+    const control = calculation.request.portfolio_controls?.mode;
+    const tv = control === "downside_vol" || control === "trend_tv";
     setBusy(
       bootstrapJobId
-        ? `Чувствительность ${tv ? "Target Volatility" : "SMA/Momentum"} · Bootstrap`
+        ? `Чувствительность ${control === "trend_tv" ? "Trend Following + TV" : tv ? "Target Volatility" : "SMA/Momentum"} · Bootstrap`
         : "Чувствительность SMA/Momentum по активам",
     );
     try {
       if (bootstrapJobId && tv) {
-        await addBootstrapDownsideSensitivity(
+        await addBootstrapTvSensitivity(
           calculation,
           bootstrapJobId,
           abort.signal,
@@ -509,7 +551,33 @@ export default function App() {
       controller.current = null;
     }
   }
-  async function calculate(kinds: Kind[], compare = false) {
+  async function generateSamples() {
+    setError("");
+    setMessage("");
+    setProgress(null);
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy("Генерация выборок Bootstrap");
+    try {
+      const result = await generateBootstrapSamples(
+        request,
+        setProgress,
+        abort.signal,
+      );
+      setBootstrapSamples((previous) => ({
+        ...previous,
+        [sampleKey]: result.sample,
+      }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy("");
+      setProgress(null);
+      controller.current = null;
+    }
+  }
+
+  async function calculate(kinds: Kind[], compare = false, sampleId?: string) {
     if (formError) {
       setError(formError);
       return;
@@ -530,13 +598,19 @@ export default function App() {
           setBusy(
             `${kind} · ${METHODS.find((m) => m.value === body.covariance_method)!.short}`,
           );
-          const c = await execute(kind, body, abort.signal);
+          const c = await execute(kind, body, abort.signal, sampleId);
           if (c.result.status !== "complete")
             setMessage(
               "Получен неполный результат. Смотрите статусы, причины ошибок и численные диагностики.",
             );
         }
     } catch (e) {
+      if (sampleId && e instanceof ApiError && e.status === 409)
+        setBootstrapSamples((previous) =>
+          Object.fromEntries(
+            Object.entries(previous).filter(([key]) => key !== sampleKey),
+          ),
+        );
       setError(
         abort.signal.aborted
           ? "Ожидание отменено. Задание на сервере может продолжать выполняться."
@@ -614,12 +688,17 @@ export default function App() {
                 : original.request.rebalancing_interval_months,
           },
           abort.signal,
+          original.kind === "bootstrap"
+            ? ((original.result as BootstrapResult).bootstrap_sample_id ??
+                undefined)
+            : undefined,
         );
         if (Object.keys(original.result.asset_trend_sensitivity ?? {}).length)
           next = await addTrendSensitivity(next, abort.signal);
         if (
           original.kind === "bootstrap" &&
-          (original.result as BootstrapResult).downside_sensitivity
+          ((original.result as BootstrapResult).downside_sensitivity ||
+            (original.result as BootstrapResult).combined_sensitivity)
         ) {
           const source =
             bootstrapSources.current[next.request.covariance_method];
@@ -627,7 +706,7 @@ export default function App() {
             throw new Error(
               "Повторный расчёт Bootstrap не сохранил выборки для чувствительности TV.",
             );
-          next = await addBootstrapDownsideSensitivity(
+          next = await addBootstrapTvSensitivity(
             next,
             source.jobId,
             abort.signal,
@@ -659,7 +738,24 @@ export default function App() {
     visible &&
     mode === "live" &&
     stable(effectiveRequest(visible.request)) !==
-      stable(effectiveRequest(request));
+      stable(
+        effectiveRequest(
+          visible.kind === "bootstrap" &&
+            (visible.result as BootstrapResult).bootstrap_sample_id
+            ? { ...request, include_paired_comparison: true }
+            : request,
+        ),
+      );
+  const resultControls = visible?.request.portfolio_controls;
+  const currentControls = request.portfolio_controls;
+  const resultSatellite =
+    resultControls && resultControls.mode !== "none"
+      ? (resultControls.satellite_share ?? 1)
+      : 0;
+  const currentSatellite =
+    currentControls && currentControls.mode !== "none"
+      ? (currentControls.satellite_share ?? 1)
+      : 0;
   const resultLabel = loaded
     ? "JSON Snapshot"
     : mode === "demo"
@@ -753,6 +849,27 @@ export default function App() {
               Live
             </button>
           </div>
+          {mode === "demo" &&
+            !loaded &&
+            demo &&
+            demoCalculations(demo, true).length > 0 && (
+              <label>
+                Пример Demo
+                <select
+                  value={
+                    request.portfolio_controls?.mode === "trend_tv"
+                      ? "combined"
+                      : "standard"
+                  }
+                  onChange={(e) =>
+                    selectDemoPreset(e.target.value === "combined")
+                  }
+                >
+                  <option value="standard">Efficient Frontier</option>
+                  <option value="combined">Trend Following + TV</option>
+                </select>
+              </label>
+            )}
           <small>
             Engine {catalog?.engine.version ?? "…"} · {resultLabel}
           </small>
@@ -812,7 +929,9 @@ export default function App() {
               observations={
                 mode === "demo"
                   ? visible?.result.period.observations
-                  : commonObservations
+                  : ((tab === "Bootstrap"
+                      ? bootstrapSample?.observations
+                      : undefined) ?? commonObservations)
               }
               portfolioCV={tab === "Cross-validation"}
               bootstrap={tab === "Bootstrap"}
@@ -899,7 +1018,38 @@ export default function App() {
                     : "Выберите активы и запустите расчёт"}
                 </p>
               </div>
-              {mode === "live" && tab !== "Snapshot" && (
+              {mode === "live" && tab === "Bootstrap" && (
+                <div className="bootstrap-actions">
+                  <button
+                    type="button"
+                    disabled={!!busy || request.instrument_ids.length < 2}
+                    onClick={() => void generateSamples()}
+                  >
+                    Generate Bootstrap Samples
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={
+                      !!busy ||
+                      !!formError ||
+                      !request.user_weights ||
+                      !bootstrapSample
+                    }
+                    onClick={() => {
+                      if (bootstrapSample)
+                        void calculate(
+                          ["bootstrap"],
+                          false,
+                          bootstrapSample.sample_id,
+                        );
+                    }}
+                  >
+                    Run Bootstrap Analysis
+                  </button>
+                </div>
+              )}
+              {mode === "live" && tab !== "Snapshot" && tab !== "Bootstrap" && (
                 <button
                   className="primary"
                   disabled={
@@ -913,11 +1063,9 @@ export default function App() {
                       [
                         tab === "Cross-validation"
                           ? "cross-validation"
-                          : tab === "Bootstrap"
-                            ? "bootstrap"
-                            : tab === "Rebalancing Optimization"
-                              ? "rebalancing-optimization"
-                              : "frontier",
+                          : tab === "Rebalancing Optimization"
+                            ? "rebalancing-optimization"
+                            : "frontier",
                       ],
                       tab === "Compare",
                     )
@@ -927,10 +1075,19 @@ export default function App() {
                 </button>
               )}
             </div>
+            {mode === "live" && tab === "Bootstrap" && (
+              <p role="status">
+                {bootstrapSample
+                  ? `Выборки готовы · ${bootstrapSample.bootstrap_iterations} сценариев · ${bootstrapSample.cv_folds} Fold · ${bootstrapSample.start} — ${bootstrapSample.end}`
+                  : "Сгенерируйте выборки для текущих настроек Bootstrap."}
+                {!request.user_weights && " Для анализа задайте веса портфеля."}
+              </p>
+            )}
             {stale && (
               <p className="warning">
-                Показан ранее полученный результат. Текущие настройки
-                отличаются; выполните новый расчёт.
+                {resultSatellite !== currentSatellite
+                  ? `На экране расчёт с Satellite ${Math.round(resultSatellite * 100)}%. Сейчас выбрано ${Math.round(currentSatellite * 100)}%. Запустите новый расчёт, чтобы обновить результат.`
+                  : "Показан ранее полученный результат. Текущие настройки отличаются. Запустите новый расчёт."}
               </p>
             )}
             {visible?.result.status === "incomplete" && (
@@ -1039,10 +1196,10 @@ export default function App() {
             )}
             {tab === "Rebalancing Optimization" && (
               <p className="hint">
-                Оптимизация ребалансировки доступна для пассивного портфеля и
-                Target Volatility.
+                Оптимизация ребалансировки доступна для пассивного портфеля,
+                Target Volatility и Trend Following + TV.
                 {rebalancingBlocked &&
-                  " Для расчёта выберите режим «Без управления» или Target Volatility."}
+                  " Для расчёта выберите режим «Без управления», Target Volatility или Trend Following + TV."}
               </p>
             )}
             {tab === "Rebalancing Optimization" &&

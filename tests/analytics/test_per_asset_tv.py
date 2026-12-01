@@ -57,6 +57,41 @@ def test_allocation_examples_and_boundary(base, volatility, to_hedge, to_remaini
 
 
 @pytest.mark.parametrize("destination", ["hedge", "remaining"])
+def test_standalone_tv_gate_uses_last_target_and_reduces_turnover(destination):
+    base, hedge = np.array([0.7, 0.3, 0.0]), np.array([0.0, 0.0, 1.0])
+    assets = ["SPY", "GLD", "BIL"]
+    raw = np.array([0.95, 0.9, 0.85, 0.8, 0.85, 0.79, 0.85, 0.79, 0.9, 0.95, 1, 1])
+    values = np.column_stack((-0.05 / (raw * np.sqrt(12)), np.zeros((len(raw), 2))))
+    settings = dict(transaction_fee_rate=0.002, rebalancing_interval_months=None)
+    gated = simulate_portfolio(
+        values,
+        base,
+        np.zeros(len(raw)),
+        target_provider=PerAssetDownsideTarget(base, hedge, assets, 0.05, 1, destination),
+        **settings,
+    )
+    recipient = hedge if destination == "hedge" else np.array([0.0, 1.0, 0.0])
+
+    def continuous(state):
+        candidate = raw[state.elapsed_months - 1]
+        return base * [candidate, 1, 1] + base[0] * (1 - candidate) * recipient
+
+    reference = simulate_portfolio(
+        values, base, np.zeros(len(raw)), target_provider=continuous, **settings
+    )
+    signals = [month["asset_signals"]["SPY"] for month in gated["signal_history"]]
+    assert [s["raw_alpha"] for s in signals] == pytest.approx(raw)
+    assert [s["alpha"] for s in signals] == pytest.approx(
+        [1, 0.9, 0.9, 0.8, 0.8, 0.8, 0.8, 0.8, 0.9, 0.9, 1, 1]
+    )
+    assert [e["month_index"] for e in gated["events"]] == [-1, 1, 3, 8, 10]
+    assert gated["trade_count"] < reference["trade_count"]
+    assert gated["annualized_turnover"] < reference["annualized_turnover"]
+    scheduled = downside_target_paths(values, base, hedge, [(f"per_asset_{destination}", 0.05, 1)])
+    np.testing.assert_allclose(scheduled[:-1, 0], gated["target_history"][:-1], atol=1e-14)
+
+
+@pytest.mark.parametrize("destination", ["hedge", "remaining"])
 @pytest.mark.parametrize("real", [False, True])
 def test_sequential_and_vectorized_execution_match(destination, real):
     rng = np.random.default_rng(42)
@@ -193,12 +228,15 @@ def test_bootstrap_crosses_fold_boundaries_and_train_risk_uses_own_history(panel
         train = compare_controls(
             p, USER, draws[0][0], synthetic=True, calendar_start=int(splits[0][0][0])
         )["controlled"]
-        assert (
-            fold["diagnostics"]["training_user_volatility"] == train["net"]["annualized_volatility"]
+        assert fold["diagnostics"]["training_user_volatility"] == pytest.approx(
+            train["net"]["annualized_volatility"], rel=0, abs=1e-12
         )
 
 
-def test_per_asset_api_jobs_and_bootstrap_sensitivity(panel, settings, session_factory):
+@pytest.mark.parametrize("satellite_share", [0.5, 1])
+def test_per_asset_api_jobs_and_bootstrap_sensitivity(
+    panel, settings, session_factory, satellite_share
+):
     seed_database(session_factory, panel)
     body = dict(
         instrument_ids=[1, 2],
@@ -210,6 +248,7 @@ def test_per_asset_api_jobs_and_bootstrap_sensitivity(panel, settings, session_f
         bootstrap_iterations=2,
         portfolio_controls={
             "mode": "downside_vol",
+            "satellite_share": satellite_share,
             "hedge_weights": {"2": 0.5, "3": 0.5},
             "downside_vol": {
                 "target_annual": 0.06,

@@ -6,6 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
@@ -23,6 +24,8 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
 
     from app.analytics.bootstrap import analyze_bootstrap, analyze_resampled_frontier
     from app.analytics.bootstrap_calibration import analyze_calibration
+    from app.analytics.bootstrap_samples import generate_bootstrap_samples, read_indices
+    from app.analytics.combined_controls import analyze_bootstrap_combined_sensitivity
     from app.analytics.cross_validation import analyze_cross_validation
     from app.analytics.frontier import analyze_frontier
     from app.analytics.portfolio_controls import (
@@ -38,12 +41,14 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         "frontier": analyze_frontier,
         "cross-validation": analyze_cross_validation,
         "bootstrap": analyze_bootstrap,
+        "bootstrap-samples": generate_bootstrap_samples,
         "resampled-frontier": analyze_resampled_frontier,
         "rolling-efficiency": analyze_rolling_efficiency,
         "rebalancing-optimization": analyze_rebalancing,
         "asset-trend-sensitivity": analyze_asset_trend_sensitivity,
         "bootstrap-trend-sensitivity": analyze_bootstrap_trend_sensitivity,
         "bootstrap-downside-sensitivity": analyze_bootstrap_downside_sensitivity,
+        "bootstrap-combined-sensitivity": analyze_bootstrap_combined_sensitivity,
         "bootstrap-calibration": analyze_calibration,
         "bootstrap-calibration-holdout": analyze_calibration,
     }
@@ -58,15 +63,23 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
 
         if kind in CALIBRATION_KINDS:
             options["_report_progress"] = report_progress
+        validation_file = options.pop("_bootstrap_validation_file", None)
+        if validation_file is not None:
+            options["_sample_indices"] = read_indices(validation_file)[:, -len(panel.returns) :]
         bootstrap_control_source = None
         user_weights = options.get("user_weights")
-        if kind == "bootstrap" and (
-            panel.control_config.get("mode") == "downside_vol"
-            or has_enabled_trend_rules(panel, user_weights)
+        if (
+            kind == "bootstrap"
+            and panel.controls_enabled
+            and (
+                panel.control_config.get("mode") in {"downside_vol", "trend_tv"}
+                or has_enabled_trend_rules(panel, user_weights)
+            )
         ):
-            sample_indices = []
-            options["_sample_indices"] = sample_indices
-            bootstrap_control_source = (panel, user_weights, sample_indices)
+            indices_file = options.get("_bootstrap_indices_file")
+            if indices_file is None:
+                indices_file = options["_sample_indices"] = []
+            bootstrap_control_source = (panel, user_weights, indices_file)
         with threadpool_limits(limits=1):
             result = handlers[kind](panel, **options)
         calibration_details = None
@@ -109,7 +122,7 @@ class _Job:
     error: str | None = None
     progress: dict | None = None
     finished: float | None = None
-    bootstrap_control_source: tuple[Any, dict, list] | None = None
+    bootstrap_control_source: tuple[Any, dict, Path | list] | None = None
     calibration_source: tuple[Any, dict] | None = None
     calibration_details: dict | None = None
     calibration_holdout_job_id: str | None = None
@@ -309,9 +322,12 @@ class AnalyticsJobs:
             api_request = job.result["reproducibility"]["api_request"]
             options = {
                 "user_weights": weights,
-                "_sample_indices": sample_indices,
                 "_api_request": api_request,
             }
+            if isinstance(sample_indices, Path):
+                options["_bootstrap_validation_file"] = sample_indices
+            else:
+                options["_sample_indices"] = sample_indices
             kind = "bootstrap-trend-sensitivity"
             if mode == "downside_vol":
                 from app.analytics.portfolio_controls import downside_bootstrap_benchmark
@@ -320,6 +336,8 @@ class AnalyticsJobs:
                 options["optimized"] = downside_bootstrap_benchmark(
                     job.result, (api_request or {}).get("objective")
                 )
+            elif mode == "trend_tv":
+                kind = "bootstrap-combined-sensitivity"
             return self.submit(
                 panel,
                 kind,
@@ -343,6 +361,7 @@ class AnalyticsJobs:
             "progress": job.progress,
             "bootstrap_trend_sensitivity_available": control_mode == "trend",
             "bootstrap_downside_sensitivity_available": control_mode == "downside_vol",
+            "bootstrap_combined_sensitivity_available": control_mode == "trend_tv",
         }
         if include_result:
             result["result"] = job.result

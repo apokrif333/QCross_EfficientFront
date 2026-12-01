@@ -2,8 +2,10 @@ import type {
   ApiRequest,
   AssetTrendSensitivitySeries,
   BootstrapControlCache,
+  BootstrapSamplesResult,
   BootstrapTrendSensitivity,
   Catalog,
+  CombinedSensitivity,
   DownsideSensitivity,
   Job,
   Kind,
@@ -79,6 +81,7 @@ export async function runJob(
   onProgress: (job: Job) => void,
   signal: AbortSignal,
   controlCache?: BootstrapControlCache,
+  sampleId?: string,
 ): Promise<Result> {
   body = {
     ...body,
@@ -86,11 +89,51 @@ export async function runJob(
     risk_free_source: body.risk_free_source ?? "fixed_annual",
   };
   requestSchemaFor(kind).parse(body);
+  if (kind === "bootstrap" && sampleId)
+    return submitJob<Result>(
+      "bootstrap-analysis",
+      { ...body, sample_id: sampleId, include_paired_comparison: true },
+      onProgress,
+      signal,
+    );
   return submitJob<Result>(
     kind,
     kind === "resampled-frontier" && controlCache
       ? { ...body, bootstrap_control_cache: controlCache }
       : body,
+    onProgress,
+    signal,
+  );
+}
+
+export function bootstrapSampleSettings(body: ApiRequest) {
+  return {
+    instrument_ids: [...body.instrument_ids].sort((a, b) => a - b),
+    currency: body.currency,
+    start_date: body.start_date ?? null,
+    end_date: body.end_date ?? null,
+    bootstrap_iterations: body.bootstrap_iterations,
+    cv_folds: body.cv_folds,
+    expected_block_length: body.expected_block_length,
+    random_seed: body.random_seed,
+  };
+}
+
+export function generateBootstrapSamples(
+  body: ApiRequest,
+  onProgress: (job: Job<BootstrapSamplesResult>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<BootstrapSamplesResult>(
+    "bootstrap-samples",
+    {
+      ...bootstrapSampleSettings(body),
+      // Keep configured hedge coverage when the current Satellite share is zero.
+      hedge_ids:
+        body.portfolio_controls && body.portfolio_controls.mode !== "none"
+          ? Object.keys(body.portfolio_controls.hedge_weights)
+          : [],
+    },
     onProgress,
     signal,
   );
@@ -169,6 +212,22 @@ export function runBootstrapDownsideSensitivity(
   );
 }
 
+export function runBootstrapCombinedSensitivity(
+  bootstrapJobId: string,
+  onProgress: (job: Job<unknown>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<{
+    combined_sensitivity: CombinedSensitivity;
+    reproducibility: Provenance;
+  }>(
+    "bootstrap-combined-sensitivity",
+    { bootstrap_job_id: bootstrapJobId },
+    onProgress,
+    signal,
+  );
+}
+
 const CALIBRATION_PATH = "/api/v1/analytics/bootstrap-calibration";
 
 export function previewCalibration(body: CalibrationRequest) {
@@ -219,7 +278,7 @@ export function cancelCalibration(jobId: string) {
 }
 
 async function submitJob<T>(
-  kind: Job["kind"],
+  kind: Job["kind"] | "bootstrap-analysis",
   body: object,
   onProgress: (job: Job<T>) => void,
   signal: AbortSignal,

@@ -32,6 +32,41 @@ afterEach(() => {
   plots.mockClear();
 });
 
+it("round-trips Satellite and treats an omitted legacy share as full control", () => {
+  const calculation = saved();
+  const legacy: ApiRequest = {
+    ...calculation.request,
+    portfolio_controls: {
+      mode: "downside_vol",
+      hedge_weights: { BIL_REFERENCE: 1 },
+      downside_vol: { target_annual: 0.09, lookback_months: 12 },
+    },
+  };
+  const request = (satellite_share: number): ApiRequest => ({
+    ...legacy,
+    portfolio_controls: { ...legacy.portfolio_controls!, satellite_share },
+  });
+  expect(settingsKey(legacy)).toBe(settingsKey(request(1)));
+  expect(settingsKey(legacy)).not.toBe(settingsKey(request(0.5)));
+  expect(settingsKey(request(0))).toBe(
+    settingsKey({ ...legacy, portfolio_controls: undefined }),
+  );
+  expect(requestSchemaFor("frontier").safeParse(request(0.45)).success).toBe(
+    true,
+  );
+  expect(requestSchemaFor("frontier").safeParse(request(0.52)).success).toBe(
+    false,
+  );
+  calculation.request = calculation.result.reproducibility.api_request =
+    request(0.5);
+  const snapshot = parseSnapshot(
+    JSON.stringify(createSnapshot([calculation], instruments)),
+  );
+  expect(
+    snapshot.calculations[0].request.portfolio_controls?.satellite_share,
+  ).toBe(0.5);
+});
+
 it("keeps legacy Portfolio TV settings equivalent and round-trips Per-Asset TV", () => {
   const calculation = saved();
   const legacy: ApiRequest = {
@@ -195,7 +230,7 @@ it("offers indicators only for assets with positive portfolio weights and no sen
   expect(screen.queryByRole("combobox", { name: b.ticker })).toBeNull();
   expect(screen.getByRole("combobox", { name: c.ticker })).toBeInTheDocument();
 });
-it("offers exactly three exclusive modes and a reusable BIL hedge", () => {
+it("offers four modes, per-asset combined defaults and a reusable BIL hedge", () => {
   function Editor() {
     const [request, set] = useState<ApiRequest>({
       ...DEFAULT_REQUEST,
@@ -212,8 +247,15 @@ it("offers exactly three exclusive modes and a reusable BIL hedge", () => {
   }
   render(<Editor />);
   const mode = screen.getByRole("combobox", { name: "Режим" });
-  expect(mode.querySelectorAll("option")).toHaveLength(3);
+  expect(mode.querySelectorAll("option")).toHaveLength(4);
   fireEvent.change(mode, { target: { value: "trend" } });
+  const satellite = screen.getByRole("slider", { name: /Satellite/ });
+  expect(satellite).toHaveValue("50");
+  expect(satellite).toHaveAttribute("step", "5");
+  fireEvent.change(satellite, { target: { value: "0" } });
+  expect(satellite).toHaveValue("0");
+  fireEvent.change(satellite, { target: { value: "100" } });
+  expect(satellite).toHaveValue("100");
   expect(screen.queryByText("Целевая downside volatility, %")).toBeNull();
   const hedge = screen.getByPlaceholderText("Тикер или ID · BIL_REFERENCE");
   fireEvent.change(hedge, { target: { value: "BIL_REFERENCE" } });
@@ -239,6 +281,26 @@ it("offers exactly three exclusive modes and a reusable BIL hedge", () => {
   expect(screen.getAllByLabelText("Период, месяцев")).toHaveLength(1);
   fireEvent.change(tv, { target: { value: "portfolio" } });
   expect(redistribution).toHaveValue("hedge");
+  fireEvent.change(mode, { target: { value: "trend_tv" } });
+  expect(screen.getByLabelText("Режим TV")).toHaveValue("per_asset");
+  expect(screen.getByLabelText("Период TV, месяцев")).toHaveValue(3);
+  expect(screen.getByLabelText("Целевая downside volatility, %")).toHaveValue(
+    10,
+  );
+  expect(screen.queryByLabelText("Общий индикатор")).not.toBeInTheDocument();
+  expect(
+    screen.queryByLabelText("Общий период тренда, месяцев"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Применить ко всем активам" }),
+  ).not.toBeInTheDocument();
+  const asset = screen.getByRole("combobox", {
+    name: instruments.find((instrument) => instrument.id === 1)?.ticker ?? "1",
+  });
+  expect(asset).toHaveValue("momentum");
+  expect(screen.getByLabelText("Период, месяцев")).toHaveValue(10);
+  fireEvent.change(asset, { target: { value: "sma" } });
+  expect(asset).toHaveValue("sma");
 });
 it("validates hedge totals, lookbacks, modes and legacy absence", () => {
   const schema = requestSchemaFor("frontier");
@@ -251,6 +313,15 @@ it("validates hedge totals, lookbacks, modes and legacy absence", () => {
         mode: "downside_vol",
         hedge_weights: { BIL_REFERENCE: 1 },
         downside_vol: { target_annual: 0.09, lookback_months: 1 },
+      },
+    }).success,
+  ).toBe(true);
+  expect(
+    schema.safeParse({
+      ...base,
+      portfolio_controls: {
+        mode: "trend_tv",
+        hedge_weights: { BIL_REFERENCE: 1 },
       },
     }).success,
   ).toBe(true);
@@ -511,13 +582,20 @@ it("plots drawdowns for both portfolios and follows the commission toggle", () =
     ...base,
     net_wealth: [1, 1.1, 1.1, 0.88, 1.2],
     gross_wealth: [1, 1.1, 1.1, 0.99, 1.2],
+    signal_history: [0, 0.125, 0, 0.5].map((hedge_allocation) => ({
+      hedge_allocation,
+    })),
   };
   render(
     <ControlResults
       instruments={instruments}
       result={{
         portfolio_controls: {
-          config: { mode: "trend", trend: { asset_rules: {} } },
+          config: {
+            mode: "trend",
+            satellite_share: 0.5,
+            trend: { asset_rules: {}, destination: "remaining" },
+          },
           months: ["2020-01", "2020-02", "2020-03", "2020-04"],
           assets: ["1"],
           baseline: base,
@@ -531,6 +609,22 @@ it("plots drawdowns for both portfolios and follows the commission toggle", () =
       .filter(([p]) => p.title === "Просадки: исходный и управляемый")
       .at(-1)![0];
   const net = getDrawdowns();
+  const shares = plots.mock.calls.find(
+    ([p]) => p.title === "Целевые доли Core и Satellite",
+  )![0];
+  expect(
+    shares.data.map((line: { name: string; y: number[] }) => [
+      line.name,
+      line.y,
+    ]),
+  ).toEqual([
+    ["Core", [0.5, 0.5, 0.5, 0.5]],
+    ["Satellite в основных активах", [0.5, 0.375, 0.5, 0]],
+    ["Satellite в хедже", [0, 0.125, 0, 0.5]],
+  ]);
+  expect(
+    screen.getByText(/Remaining Assets меняет веса внутри Satellite/),
+  ).toBeVisible();
   expect(net.data.map((line: { name: string }) => line.name)).toEqual([
     "Исходный",
     "Управляемый",

@@ -69,10 +69,12 @@ def engine_identity() -> dict:
         "cross_validation.py",
         "splitting.py",
         "bootstrap.py",
+        "bootstrap_samples.py",
         "bootstrap_metrics.py",
         "paired_comparison.py",
         "portfolio_simulator.py",
         "portfolio_controls.py",
+        "combined_controls.py",
         "control_cache.py",
         "control_loader.py",
         "rebalancing.py",
@@ -113,7 +115,7 @@ def panel_provenance(panel: ReturnPanel) -> dict:
         reference_digest.update(panel.risk_free_returns.astype("<f8").tobytes())
     if panel.inflation_factors is not None:
         reference_digest.update(panel.inflation_factors.astype("<f8").tobytes())
-    if panel.control_config.get("mode", "none") != "none":
+    if panel.controls_enabled:
         reference_digest.update(json.dumps(panel.control_config, sort_keys=True).encode())
         if panel.control_returns is not None:
             reference_digest.update(

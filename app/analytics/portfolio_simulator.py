@@ -301,6 +301,7 @@ def simulate_target_paths(
     inflation_factors=None,
     tax_months=None,
     rebalancing_interval_months=12,
+    include_turnover=False,
 ):
     """Run known end-of-month targets across scenarios, retaining only summary metrics.
 
@@ -329,6 +330,7 @@ def simulate_target_paths(
     tax = np.zeros_like(fees)
     tax_fractions = np.zeros_like(fees)
     unpaid = np.zeros_like(fees)
+    turnover = np.zeros_like(fees) if include_turnover else None
     annual_gain = np.zeros_like(fees) if basis is not None else None
     if basis is not None:
         _, tax_closes = _tax_calendar(len(values), tax_months, inflation_factors)
@@ -373,14 +375,16 @@ def simulate_target_paths(
                     positions = np.broadcast_to(positions, desired.shape).copy()
                 old = positions[execution]
                 if close:
-                    final, _, cost, paid, _, basis[execution], shortfall = _execute_taxable_target(
-                        old,
-                        execution_targets,
-                        pretrade_wealth,
-                        transaction_fee_rate,
-                        capital_gains_tax_rate,
-                        basis[execution],
-                        annual_gain[execution],
+                    final, trades, cost, paid, _, basis[execution], shortfall = (
+                        _execute_taxable_target(
+                            old,
+                            execution_targets,
+                            pretrade_wealth,
+                            transaction_fee_rate,
+                            capital_gains_tax_rate,
+                            basis[execution],
+                            annual_gain[execution],
+                        )
                     )
                     tax[execution] += paid
                     unpaid[execution] += shortfall
@@ -398,6 +402,11 @@ def simulate_target_paths(
                         )
                         annual_gain[execution] += gain
                 positions[execution] = final
+                if turnover is not None:
+                    nav = pretrade_wealth[:, 0]
+                    turnover[execution] += np.divide(
+                        np.abs(trades).sum(axis=-1), nav, out=np.zeros_like(nav), where=nav > 0
+                    )
                 fees[execution] += cost
                 nav = pretrade_wealth[:, 0]
                 fee_fractions[execution] += (
@@ -453,13 +462,12 @@ def simulate_target_paths(
         fees + tax,
         unpaid,
     )
-    if risk_free is None:
-        return metrics
-    return (
-        metrics
-        + _risk_adjusted_ratios(monthly, risk_free)
-        + _risk_adjusted_ratios(gross_monthly, risk_free)
-    )
+    if risk_free is not None:
+        metrics += _risk_adjusted_ratios(monthly, risk_free)
+        metrics += _risk_adjusted_ratios(gross_monthly, risk_free)
+    if turnover is not None:
+        metrics += (turnover * (12 / len(values)),)
+    return metrics
 
 
 def _execution_allocation(requested, assets, allow_solver_residuals):

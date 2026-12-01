@@ -36,6 +36,7 @@ def create_app(settings: Settings | None = None, *, engine: Engine | None = None
 
     application = FastAPI(title="QCross Instrument API", version="0.1.0", lifespan=lifespan)
     application.state.session_factory = make_session_factory(application_engine)
+    application.state.bootstrap_samples_dir = settings.bootstrap_samples_dir
     application.state.analytics_jobs = AnalyticsJobs(
         workers=settings.analytics_workers,
         timeout_seconds=settings.analytics_timeout_seconds,

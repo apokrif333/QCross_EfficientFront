@@ -66,6 +66,13 @@ class ReturnPanel:
     def values(self) -> np.ndarray:
         return self.returns.to_numpy(dtype=float)
 
+    @property
+    def controls_enabled(self) -> bool:
+        return (
+            self.control_config.get("mode", "none") != "none"
+            and self.control_config.get("satellite_share", 1) > 0
+        )
+
     def path_options(self, indices=None, *, synthetic=False, calendar_start=0) -> dict:
         if not self.simulation_options.get("capital_gains_tax_rate"):
             return self.simulation_options

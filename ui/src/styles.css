@@ -56,6 +56,24 @@
 .asset-builder .section-heading p {
   font-size: 12px;
 }
+.satellite-share {
+  display: grid;
+  grid-template-columns: minmax(0, 20rem) 4ch;
+  align-items: center;
+  gap: 4px 10px;
+}
+.satellite-share label {
+  grid-column: 1 / -1;
+}
+.satellite-share input {
+  margin: 0;
+  padding: 0;
+  accent-color: #32687b;
+}
+.satellite-share span {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
 .asset-grid {
   display: grid;
   grid-template-columns:
@@ -636,6 +654,12 @@ details {
 }
 .section-heading button {
   flex-shrink: 0;
+}
+.bootstrap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .plot-wrap {
   width: 100%;

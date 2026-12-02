@@ -302,11 +302,14 @@ def simulate_target_paths(
     tax_months=None,
     rebalancing_interval_months=12,
     include_turnover=False,
+    include_monthly=False,
 ):
     """Run known end-of-month targets across scenarios, retaining only summary metrics.
 
     Values and targets are month-major, with broadcast-compatible scenario dimensions
-    between the month and asset axes. Targets depend only on observed asset returns.
+    between the month and asset axes. Initial weights may be shared or provided
+    for every target scenario. Targets depend only on observed asset returns.
+    With include_monthly, net and gross return arrays are appended in that order.
     """
     if not len(values):
         raise AnalyticsError("Simulation needs at least one monthly observation.")
@@ -314,18 +317,32 @@ def simulate_target_paths(
     if not np.isfinite(transaction_fee_rate) or not 0 <= transaction_fee_rate < 1:
         raise AnalyticsError("transaction_fee_rate must be in [0,1).")
     _validate_tax_rate(capital_gains_tax_rate)
-    target = allocation(weights, values.shape[-1])
+    weights = np.asarray(weights, dtype=float)
+    if weights.ndim == 1:
+        target = allocation(weights, values.shape[-1])
+    else:
+        if (
+            weights.shape != targets.shape[1:]
+            or weights.shape[-1] != values.shape[-1]
+            or not np.isfinite(weights).all()
+            or np.any(weights < 0)
+            or np.any(np.abs(weights.sum(axis=-1) - 1) > 1e-8)
+        ):
+            raise AnalyticsError(
+                "Simulation requires explicit finite nonnegative weights totaling 100%."
+            )
+        target = weights
     positions, _, initial_fee = execute_target(
         np.zeros_like(target), target, 1.0, transaction_fee_rate
     )
-    initial_investment = positions.sum()
+    initial_investment = positions.sum(axis=-1)
     basis = (
         np.broadcast_to(positions * (1 + transaction_fee_rate), targets.shape[1:]).copy()
         if capital_gains_tax_rate
         else None
     )
     gross_positions = target.copy()
-    fee_fractions = np.full(targets.shape[1:-1], initial_fee)
+    fee_fractions = np.broadcast_to(initial_fee, targets.shape[1:-1]).copy()
     fees = fee_fractions.copy()
     tax = np.zeros_like(fees)
     tax_fractions = np.zeros_like(fees)
@@ -467,6 +484,8 @@ def simulate_target_paths(
         metrics += _risk_adjusted_ratios(gross_monthly, risk_free)
     if turnover is not None:
         metrics += (turnover * (12 / len(values)),)
+    if include_monthly:
+        metrics += (monthly, gross_monthly)
     return metrics
 
 

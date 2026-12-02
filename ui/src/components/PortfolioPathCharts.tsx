@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { Data } from "plotly.js";
+import type { BenchmarkHistory } from "../types";
+import { matchedBenchmark } from "../lib/benchmark";
 import Plot from "./Plot";
 
 export function drawdowns(wealth: (number | null)[]): (number | null)[] {
@@ -17,13 +19,53 @@ export default function PortfolioPathCharts({
   titleSuffix,
   months,
   paths,
+  benchmark,
+  gross,
 }: {
   titleSuffix: string;
   months: string[];
   paths: { name: string; wealth: (number | null)[] }[];
+  benchmark?: BenchmarkHistory;
+  gross?: boolean;
 }) {
   const [scale, setScale] = useState<"linear" | "log">("linear");
-  const dates = [months[0], ...months];
+  const overlap =
+    benchmark &&
+    paths[0] &&
+    matchedBenchmark(
+      { months, wealth: paths[0].wealth },
+      benchmark,
+      gross ? "gross" : "net",
+    )[0];
+  let dates = [months[0], ...months];
+  let displayed = paths;
+  if (benchmark && overlap) {
+    const { start, months: common, benchmarkWealth } = overlap;
+    const [year, month] = common[0].split("-").map(Number);
+    dates = [
+      month === 1
+        ? `${year - 1}-12`
+        : `${year}-${String(month - 1).padStart(2, "0")}`,
+      ...common,
+    ];
+    displayed = paths.map(({ name, wealth }) => {
+      const initial = wealth[start];
+      return {
+        name,
+        wealth: wealth
+          .slice(start, start + common.length + 1)
+          .map((value) =>
+            value == null || initial == null || initial <= 0
+              ? null
+              : value / initial,
+          ),
+      };
+    });
+    displayed.push({
+      name: `Benchmark · ${benchmark.ticker}`,
+      wealth: benchmarkWealth,
+    });
+  }
   return (
     <>
       <div className="wealth-scale">
@@ -46,9 +88,15 @@ export default function PortfolioPathCharts({
           </button>
         </div>
       </div>
+      {overlap && (
+        <p className="hint">
+          Общий непрерывный период сравнения {overlap.months[0]} —{" "}
+          {overlap.months.at(-1)}. Начальный капитал каждого ряда равен 1.
+        </p>
+      )}
       <Plot
         title={`Капитал: ${titleSuffix}`}
-        data={paths.map(({ name, wealth }): Data => ({
+        data={displayed.map(({ name, wealth }): Data => ({
           type: "scatter",
           mode: "lines",
           name,
@@ -62,7 +110,7 @@ export default function PortfolioPathCharts({
       />
       <Plot
         title={`Просадки: ${titleSuffix}`}
-        data={paths.map(({ name, wealth }): Data => ({
+        data={displayed.map(({ name, wealth }): Data => ({
           type: "scatter",
           mode: "lines",
           name,

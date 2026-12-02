@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     bootstrap_samples_dir: Path = (
         Path(__file__).resolve().parents[1] / "data/cache/bootstrap-samples"
     )
+    adaptive_markets_dir: Path = Path(__file__).resolve().parents[1] / "data/cache/adaptive-markets"
 
 
 @lru_cache

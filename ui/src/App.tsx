@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApiRequest,
+  BenchmarkHistory,
   BootstrapResult,
   BootstrapSamplesResult,
   Calculation,
@@ -18,6 +19,7 @@ import { DEFAULT_REQUEST, METHODS } from "./types";
 import {
   ApiError,
   bootstrapSampleSettings,
+  fetchBenchmark,
   fetchCatalog,
   generateBootstrapSamples,
   requestJson,
@@ -28,6 +30,7 @@ import {
   runJob,
 } from "./lib/api";
 import { reusableControlCache } from "./lib/controlCache";
+import { benchmarkKey, benchmarkRequest } from "./lib/benchmark";
 import {
   ANNUAL_TAX_METHODOLOGY,
   compareCalculations,
@@ -63,12 +66,20 @@ import { cvHistoryError } from "./lib/cv";
 const BootstrapCalibration = lazy(
   () => import("./components/BootstrapCalibration"),
 );
+const PairwiseMomentum = lazy(() => import("./components/PairwiseMomentum"));
+const AdaptiveMomentumLab = lazy(
+  () => import("./components/AdaptiveMomentumLab"),
+);
+const MOMENTUM_TAB = "Устойчивость парного Momentum";
+const ADAPTIVE_TAB = "Adaptive Momentum Lab";
 
 const TABS = [
   "Frontier",
   "Cross-validation",
   "Bootstrap",
   "Bootstrap Calibration",
+  MOMENTUM_TAB,
+  ADAPTIVE_TAB,
   "Rebalancing Optimization",
   "Compare",
   "Snapshot",
@@ -122,6 +133,11 @@ export default function App() {
     [loaded, setLoaded] = useState(false);
   const [periodInfo, setPeriodInfo] = useState("");
   const [controlGross, setControlGross] = useState(false);
+  const [benchmarkId, setBenchmarkId] = useState<number>();
+  const [benchmarkCache, setBenchmarkCache] = useState<
+    Record<string, BenchmarkHistory>
+  >({});
+  const [benchmarkNotice, setBenchmarkNotice] = useState("");
   const [commonObservations, setCommonObservations] = useState<
     number | undefined
   >();
@@ -158,6 +174,8 @@ export default function App() {
   >({});
   const instruments = catalog?.instruments ?? [];
   const [calibrationOpened, setCalibrationOpened] = useState(false);
+  const [momentumOpened, setMomentumOpened] = useState(false);
+  const [adaptiveOpened, setAdaptiveOpened] = useState(false);
   const demoCalibrationLength = useRef<number | null>(null);
   const periodKey = JSON.stringify({
     instrument_ids: request.instrument_ids,
@@ -179,10 +197,12 @@ export default function App() {
         }
       : {}),
   });
+  const momentumTabOpen = tab === MOMENTUM_TAB || tab === ADAPTIVE_TAB;
   useEffect(() => {
     setPeriodInfo("");
     setCommonObservations(undefined);
-    if (mode !== "live" || request.instrument_ids.length < 2) return;
+    if (mode !== "live" || momentumTabOpen || request.instrument_ids.length < 2)
+      return;
     const abort = new AbortController();
     const timer = setTimeout(() => {
       void requestJson<FrontierResult>(
@@ -210,7 +230,7 @@ export default function App() {
       abort.abort();
     };
     // Other estimation settings do not alter the aligned observations.
-  }, [mode, periodKey]);
+  }, [mode, periodKey, momentumTabOpen]);
   useEffect(() => {
     let active = true;
     loadDemo()
@@ -237,6 +257,43 @@ export default function App() {
     bootstrap = records.find((c) => c.kind === "bootstrap"),
     rebalancing = records.find((c) => c.kind === "rebalancing-optimization"),
     resampled = records.find((c) => c.kind === "resampled-frontier");
+  const frontierResult = frontier?.result as FrontierResult | undefined;
+  const benchmarkOptions = useMemo(
+    () =>
+      frontierResult && benchmarkId
+        ? benchmarkRequest(frontierResult, benchmarkId)
+        : undefined,
+    [frontierResult, benchmarkId],
+  );
+  const cachedBenchmark =
+    benchmarkOptions && benchmarkCache[benchmarkKey(benchmarkOptions)];
+  useEffect(() => {
+    setBenchmarkNotice("");
+    if (
+      mode !== "live" ||
+      tab !== "Frontier" ||
+      !benchmarkOptions ||
+      cachedBenchmark
+    )
+      return;
+    const abort = new AbortController();
+    setBenchmarkNotice("Загрузка истории Benchmark…");
+    void fetchBenchmark(benchmarkOptions, abort.signal)
+      .then((history) => {
+        if (!abort.signal.aborted) {
+          setBenchmarkCache((previous) => ({
+            ...previous,
+            [benchmarkKey(benchmarkOptions)]: history,
+          }));
+          setBenchmarkNotice("");
+        }
+      })
+      .catch((reason: Error) => {
+        if (!abort.signal.aborted)
+          setBenchmarkNotice(`Benchmark: ${reason.message}`);
+      });
+    return () => abort.abort();
+  }, [mode, tab, benchmarkOptions, cachedBenchmark]);
   const bootstrapSource = bootstrapSources.current[request.covariance_method];
   const bootstrapJobId =
     mode === "live" &&
@@ -257,7 +314,7 @@ export default function App() {
     setTab("Frontier");
   }
   const visible =
-    tab === "Bootstrap Calibration"
+    tab === "Bootstrap Calibration" || momentumTabOpen
       ? undefined
       : tab === "Rebalancing Optimization"
         ? rebalancingBlocked
@@ -282,6 +339,7 @@ export default function App() {
         demoCalibrationLength.current = null;
         setLoaded(false);
         setBaseline([]);
+        setBenchmarkId(undefined);
         setComparisons([]);
       } else {
         const c = await fetchCatalog();
@@ -628,6 +686,15 @@ export default function App() {
       if (f.size > 80 * 1024 * 1024)
         throw new Error("Максимальный размер снимка — 80 MB.");
       const s = parseSnapshot(await f.text());
+      setBenchmarkId(s.benchmark?.instrument_id);
+      setBenchmarkCache(
+        Object.fromEntries(
+          (s.benchmark?.histories ?? []).map((history) => [
+            benchmarkKey(history.request),
+            history,
+          ]),
+        ),
+      );
       bootstrapSources.current = {};
       setCalculations(s.calculations);
       setBaseline(s.calculations);
@@ -798,7 +865,19 @@ export default function App() {
             onClick={() =>
               downloadJson(
                 "qcross-portfolio-snapshot.json",
-                createSnapshot(calculations, instruments),
+                createSnapshot(
+                  calculations,
+                  instruments,
+                  benchmarkId
+                    ? {
+                        instrument_id: benchmarkId,
+                        histories: Object.values(benchmarkCache).filter(
+                          (history) =>
+                            history.request.instrument_id === benchmarkId,
+                        ),
+                      }
+                    : undefined,
+                ),
               )
             }
           >
@@ -885,13 +964,15 @@ export default function App() {
           {message}
         </div>
       )}
-      <AssetBuilder
-        rows={assetRows}
-        instruments={instruments}
-        locked={!!busy || mode === "demo"}
-        onChange={updateRows}
-      />
-      {tab !== "Bootstrap Calibration" && (
+      {!momentumTabOpen && (
+        <AssetBuilder
+          rows={assetRows}
+          instruments={instruments}
+          locked={!!busy || mode === "demo"}
+          onChange={updateRows}
+        />
+      )}
+      {tab !== "Bootstrap Calibration" && !momentumTabOpen && (
         <PortfolioControls
           request={request}
           instruments={instruments}
@@ -901,12 +982,12 @@ export default function App() {
       )}
       <div
         className={
-          tab === "Bootstrap Calibration"
+          tab === "Bootstrap Calibration" || momentumTabOpen
             ? "workspace calibration-workspace"
             : "workspace"
         }
       >
-        <aside hidden={tab === "Bootstrap Calibration"}>
+        <aside hidden={tab === "Bootstrap Calibration" || momentumTabOpen}>
           <details className="settings-shell" open>
             <summary>Настройки расчёта</summary>
             {mode === "demo" && !loaded && (
@@ -935,6 +1016,9 @@ export default function App() {
               }
               portfolioCV={tab === "Cross-validation"}
               bootstrap={tab === "Bootstrap"}
+              benchmarkId={benchmarkId}
+              onBenchmarkChange={setBenchmarkId}
+              benchmarkLocked={mode !== "live"}
             />
             {mode === "demo" && (
               <label className="demo-method">
@@ -968,6 +1052,8 @@ export default function App() {
                 aria-current={tab === t ? "page" : undefined}
                 onClick={() => {
                   if (t === "Bootstrap Calibration") setCalibrationOpened(true);
+                  if (t === MOMENTUM_TAB) setMomentumOpened(true);
+                  if (t === ADAPTIVE_TAB) setAdaptiveOpened(true);
                   setTab(t);
                 }}
               >
@@ -996,7 +1082,36 @@ export default function App() {
               </Suspense>
             </div>
           )}
-          <section className="card" hidden={tab === "Bootstrap Calibration"}>
+          {momentumOpened && (
+            <div hidden={tab !== MOMENTUM_TAB}>
+              <Suspense
+                fallback={<p role="status">Загружаем модуль Momentum.</p>}
+              >
+                <PairwiseMomentum
+                  request={request}
+                  mode={mode}
+                  instruments={instruments}
+                />
+              </Suspense>
+            </div>
+          )}
+          {adaptiveOpened && (
+            <div hidden={tab !== ADAPTIVE_TAB}>
+              <Suspense
+                fallback={<p role="status">Загружаем Adaptive Momentum Lab.</p>}
+              >
+                <AdaptiveMomentumLab
+                  request={request}
+                  mode={mode}
+                  instruments={instruments}
+                />
+              </Suspense>
+            </div>
+          )}
+          <section
+            className="card"
+            hidden={tab === "Bootstrap Calibration" || momentumTabOpen}
+          >
             <div className="section-heading">
               <div>
                 <h2>
@@ -1090,6 +1205,14 @@ export default function App() {
                   : "Показан ранее полученный результат. Текущие настройки отличаются. Запустите новый расчёт."}
               </p>
             )}
+            {tab === "Frontier" &&
+              benchmarkId &&
+              (benchmarkNotice || cachedBenchmark?.months.length === 0) && (
+                <p role="status" className="hint">
+                  {benchmarkNotice ||
+                    "У Benchmark и портфеля нет общего периода."}
+                </p>
+              )}
             {visible?.result.status === "incomplete" && (
               <p className="warning">
                 INCOMPLETE: расчёт завершён частично. Такой результат не принят
@@ -1121,6 +1244,8 @@ export default function App() {
                 related={calculations}
                 instruments={instruments}
                 controlGross={controlGross}
+                onGrossChange={setControlGross}
+                benchmark={cachedBenchmark}
               />
             )}
             {tab === "Compare" && frontier && (
@@ -1359,6 +1484,9 @@ export default function App() {
                 <FrontierRollingReturns
                   key={`rolling-returns-${frontier.id}`}
                   result={frontier.result as FrontierResult}
+                  benchmark={cachedBenchmark}
+                  benchmarkSelected={benchmarkId !== undefined}
+                  gross={controlGross}
                 />
               )}
               <ControlResults
@@ -1367,6 +1495,7 @@ export default function App() {
                 instruments={instruments}
                 gross={controlGross}
                 onGrossChange={setControlGross}
+                benchmark={tab === "Frontier" ? cachedBenchmark : undefined}
                 userWeights={visible.request.user_weights}
                 sensitivityBusy={!!busy}
                 onCalculateSensitivity={

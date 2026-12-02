@@ -77,6 +77,44 @@ def align_returns(
     return result
 
 
+def load_validated_series(session: Session, instrument_id: int):
+    instrument = session.get(Instrument, instrument_id)
+    if instrument is None:
+        raise AnalyticsError(f"Instrument {instrument_id} does not exist.")
+    candidates = list(
+        session.scalars(
+            select(ReturnSeries).where(
+                ReturnSeries.instrument_id == instrument_id,
+                ReturnSeries.currency == "USD",
+                ReturnSeries.validation_status == "validated",
+                ReturnSeries.frequency == "monthly",
+                ReturnSeries.return_type == "nominal_total_return",
+            )
+        )
+    )
+    if len(candidates) != 1:
+        raise AnalyticsError(
+            f"Instrument {instrument_id} requires exactly one validated USD monthly "
+            f"total-return series; found {len(candidates)}."
+        )
+    row = candidates[0]
+    observations = list(
+        session.scalars(
+            select(MonthlyReturn)
+            .where(MonthlyReturn.series_id == row.id)
+            .order_by(MonthlyReturn.date)
+        )
+    )
+    if (
+        not observations
+        or len(observations) != row.observation_count
+        or observations[0].date != row.start_date
+        or observations[-1].date != row.end_date
+    ):
+        raise AnalyticsError(f"Series {row.id} observation metadata is inconsistent.")
+    return instrument, row, observations
+
+
 def load_returns(
     session: Session,
     instrument_ids: list[int],
@@ -100,40 +138,7 @@ def load_returns(
     endpoints = []
     shared: dict[str, list[str]] = {}
     for instrument_id in instrument_ids:
-        instrument = session.get(Instrument, instrument_id)
-        if instrument is None:
-            raise AnalyticsError(f"Instrument {instrument_id} does not exist.")
-        candidates = list(
-            session.scalars(
-                select(ReturnSeries).where(
-                    ReturnSeries.instrument_id == instrument_id,
-                    ReturnSeries.currency == "USD",
-                    ReturnSeries.validation_status == "validated",
-                    ReturnSeries.frequency == "monthly",
-                    ReturnSeries.return_type == "nominal_total_return",
-                )
-            )
-        )
-        if len(candidates) != 1:
-            raise AnalyticsError(
-                f"Instrument {instrument_id} requires exactly one validated USD monthly "
-                f"total-return series; found {len(candidates)}."
-            )
-        row = candidates[0]
-        observations = list(
-            session.scalars(
-                select(MonthlyReturn)
-                .where(MonthlyReturn.series_id == row.id)
-                .order_by(MonthlyReturn.date)
-            )
-        )
-        if (
-            not observations
-            or len(observations) != row.observation_count
-            or observations[0].date != row.start_date
-            or observations[-1].date != row.end_date
-        ):
-            raise AnalyticsError(f"Series {row.id} observation metadata is inconsistent.")
+        instrument, row, observations = load_validated_series(session, instrument_id)
         key = str(instrument_id)
         series[key] = pd.Series(
             [float(o.return_value) for o in observations],
@@ -209,6 +214,41 @@ def load_returns(
     return ReturnPanel(frame, list(frame.columns), groups, metadata, warnings)
 
 
+def load_inflation(session, months):
+    import numpy as np
+    from sqlalchemy import inspect
+
+    from app.db.models.reference import ReferenceObservation, ReferenceSeries
+    from app.ingestion.lazyportfolio.inflation import UNPUBLISHED
+    from app.ingestion.lazyportfolio.macro_service import INFLATION
+
+    if not inspect(session.get_bind()).has_table("reference_series"):
+        raise AnalyticsError(
+            "Inflation reference unavailable: run Alembic upgrade head "
+            "and macro import-bil-inflation."
+        )
+    series = session.scalar(select(ReferenceSeries).where(ReferenceSeries.series_code == INFLATION))
+    if series is None:
+        raise AnalyticsError("Inflation reference unavailable: run macro import-bil-inflation.")
+    rows = {
+        pd.Period(o.month, freq="M"): o
+        for o in session.scalars(
+            select(ReferenceObservation).where(ReferenceObservation.series_id == series.id)
+        )
+    }
+    rates, statuses = [], []
+    for month in months:
+        row = rows.get(month)
+        if row is None and str(month) not in UNPUBLISHED:
+            raise AnalyticsError(
+                f"Unknown inflation gap at {month}; import/resolve source history, "
+                "no automatic zero fill."
+            )
+        rates.append(float(row.value) if row else 0.0)
+        statuses.append(row.status if row else "assumed_zero_unpublished")
+    return np.array(rates), statuses, series.data_version
+
+
 def attach_references(
     session,
     panel,
@@ -219,12 +259,9 @@ def attach_references(
 ):
     """One database pass per request, before jobs and all numerical loops."""
     import numpy as np
-    from sqlalchemy import inspect
 
     from app.analytics.references import real_returns
-    from app.db.models.reference import ReferenceObservation, ReferenceSeries
-    from app.ingestion.lazyportfolio.inflation import UNPUBLISHED
-    from app.ingestion.lazyportfolio.macro_service import INFLATION, bil_series
+    from app.ingestion.lazyportfolio.macro_service import bil_series
 
     months = panel.returns.index
     refs = {
@@ -263,36 +300,10 @@ def attach_references(
         risk_free = np.full(len(months), np.expm1(np.log1p(risk_free_rate) / 12))
         refs.update(fixed_annual_rate=risk_free_rate, monthly_convention="(1+annual)^(1/12)-1")
     if return_basis == "real":
-        if not inspect(session.get_bind()).has_table("reference_series"):
-            raise AnalyticsError(
-                "Inflation reference unavailable: run Alembic upgrade head "
-                "and macro import-bil-inflation."
-            )
-        series = session.scalar(
-            select(ReferenceSeries).where(ReferenceSeries.series_code == INFLATION)
-        )
-        if series is None:
-            raise AnalyticsError("Inflation reference unavailable: run macro import-bil-inflation.")
-        rows = {
-            pd.Period(o.month, freq="M"): o
-            for o in session.scalars(
-                select(ReferenceObservation).where(ReferenceObservation.series_id == series.id)
-            )
-        }
-        rates, statuses = [], []
-        for month in months:
-            row = rows.get(month)
-            if row is None and str(month) not in UNPUBLISHED:
-                raise AnalyticsError(
-                    f"Unknown inflation gap at {month}; import/resolve source history, "
-                    "no automatic zero fill."
-                )
-            rates.append(float(row.value) if row else 0.0)
-            statuses.append(row.status if row else "assumed_zero_unpublished")
-        inflation = np.array(rates)
+        inflation, statuses, data_version = load_inflation(session, months)
         refs.update(
             inflation_source="LazyPortfolioETF BIL capitalBase/capitalNoInfl",
-            inflation_data_version=series.data_version,
+            inflation_data_version=data_version,
             inflation_historical_reconstruction=[
                 str(m)
                 for m, s in zip(months, statuses, strict=True)

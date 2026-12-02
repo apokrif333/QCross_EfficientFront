@@ -1,11 +1,16 @@
 import type {
   ApiRequest,
+  BenchmarkSelection,
   BootstrapResult,
   Calculation,
   Instrument,
   Snapshot,
 } from "../types";
-import { instrumentSchema, validateRecord } from "./validation";
+import {
+  benchmarkSelectionSchema,
+  instrumentSchema,
+  validateRecord,
+} from "./validation";
 export const ANNUAL_TAX_METHODOLOGY = "annual_net_realized_average_cost_v1";
 export function stable(value: unknown): string {
   const normalize = (item: unknown): unknown =>
@@ -103,12 +108,14 @@ export function compatible(a: Calculation, b: Calculation): boolean {
 export function createSnapshot(
   calculations: Calculation[],
   instruments: Instrument[],
+  benchmark?: BenchmarkSelection,
 ): Snapshot {
   return {
     schema: "qcross-portfolio-lab/v1",
     created_at: new Date().toISOString(),
     instruments,
     calculations,
+    ...(benchmark && { benchmark }),
   };
 }
 export function parseSnapshot(text: string): Snapshot {
@@ -124,6 +131,11 @@ export function parseSnapshot(text: string): Snapshot {
     throw new Error("Это не полный снимок QCross Portfolio Lab v1.");
   if (text.length > 80 * 1024 * 1024 || value.calculations.length > 32)
     throw new Error("Снимок превышает допустимый размер: 80 MB / 32 расчёта.");
+  if (
+    value.benchmark !== undefined &&
+    !benchmarkSelectionSchema.safeParse(value.benchmark).success
+  )
+    throw new Error("Снимок повреждён: неверная история Benchmark.");
   for (const record of value.calculations) {
     try {
       validateRecord(record);

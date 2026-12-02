@@ -666,6 +666,15 @@ details {
   min-width: 0;
   overflow: hidden;
 }
+.temporal-heatmap-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.temporal-heatmap-scroll .plot-wrap {
+  width: 100%;
+  min-width: 86rem;
+  margin-inline: 0;
+}
 .point-detail {
   background: #f4f7f8;
   border: 1px solid #e1eaed;
@@ -1030,6 +1039,9 @@ td small {
 }
 .rolling-controls input {
   width: 7ch;
+}
+.adaptive-market-controls input[type="number"] {
+  width: 18ch;
 }
 .rolling-summary {
   padding: 14px;

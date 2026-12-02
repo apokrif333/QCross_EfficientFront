@@ -326,6 +326,27 @@ Requests optionally accept typed `portfolio_controls` (`none`, `downside_vol`,
 omitted share preserves full active execution for legacy requests. See
 [configuration, alignment and response fields](portfolio-controls.md).
 
+## Frontier Benchmark
+
+`POST /api/v1/analytics/frontier-benchmark` returns aligned monthly `gross` and
+`net` returns for one USD total-return instrument. Supply `instrument_id`,
+`start_month`, `end_month`, `return_basis`, and the trading-cost settings of an
+existing Frontier result. For Real comparisons, `inflation_version` verifies the
+same reference data. Missing months inside the range are `null`.
+
+Benchmark is a Buy & Hold reference. The existing simulator charges the initial
+purchase commission in the first available common month. Capital-gains tax
+uses realized sales. Buy & Hold keeps the position open through the last month.
+The endpoint serves the comparison independently of optimization and resampling.
+Snapshot exports store the selected
+instrument and cached comparison paths in an optional `benchmark` section.
+
+Capital and drawdown charts rebase both series to 1 at the start of the first
+continuous overlap. The calendar table uses the portfolio's full timeline and
+reports a difference only when the reference covers every month in that row.
+Rolling differences use Benchmark minus portfolio in percentage points, while
+the calendar table uses portfolio minus Benchmark.
+
 ## Controlled Bootstrap comparison
 
 Live Bootstrap uses two endpoints. `POST /api/v1/analytics/bootstrap-samples`
@@ -377,6 +398,22 @@ results include the current, passive and Efficient Frontier comparisons.
 CV returns `combined_comparison` across Validation folds. Historical control
 results also include `portfolio_controls.combined_comparison` and
 `portfolio_controls.combined_sensitivity`.
+
+Historical sweeps also return `portfolio_controls.temporal_sensitivity`.
+It contains shared calendar windows at 5, 10 and 20 years, starting at the first
+evaluation month and advancing by 12 months. The non-overlapping view uses
+every fifth, tenth or twentieth start for the corresponding horizon. Only
+complete windows are included.
+
+`parameters` maps each varied control to its sorted grid values and its
+`horizons`. Each row has net and gross vectors for CAGR difference in
+percentage points, relative volatility and maximum-drawdown reduction in
+percent, and Historical Sharpe difference. The passive reference uses the
+same calendar dates and return basis. A window uses its opening capital and
+subsequent monthly valuations to measure drawdown. Signals, positions and tax
+basis come from each parameter's continuous historical path. Zero passive
+risk or undefined comparisons are represented by `null`. Historical TV uses
+the configured TV mode and capital destination for these charts.
 Resampled Frontier uses full-panel draws and keeps its existing
 curve construction. A legacy `bootstrap_control_cache` is eligible for reuse by
 Resampled Frontier only when the data, settings and draw hashes match.

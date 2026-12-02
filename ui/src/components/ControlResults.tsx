@@ -3,6 +3,7 @@ import Plot from "./Plot";
 import DownsideSensitivity from "./DownsideSensitivity";
 import CombinedControlsResults from "./CombinedControlsResults";
 import HistoricalTrendTable from "./HistoricalTrendTable";
+import ControlTemporalSensitivity from "./ControlTemporalSensitivity";
 import { hasCompleteAssetTrendMetrics } from "../lib/validation";
 import PortfolioPathCharts from "./PortfolioPathCharts";
 import { number, percent, ticker, escapeHtml } from "../lib/display";
@@ -14,6 +15,8 @@ import {
 } from "../lib/tradingCosts";
 import type {
   AssetTrendSensitivityResult,
+  BenchmarkHistory,
+  ControlTemporalSensitivity as TemporalSensitivity,
   Instrument,
   TrendSensitivityPoint,
 } from "../types";
@@ -93,6 +96,7 @@ export default function ControlResults({
   userWeights,
   sensitivityBusy,
   onCalculateSensitivity,
+  benchmark,
 }: {
   result: any;
   instruments: Instrument[];
@@ -101,6 +105,7 @@ export default function ControlResults({
   userWeights?: Record<string, number> | null;
   sensitivityBusy?: boolean;
   onCalculateSensitivity?: () => void;
+  benchmark?: BenchmarkHistory;
 }) {
   const [localGross, setLocalGross] = useState(false);
   const [sensitivityAsset, setSensitivityAsset] = useState<string | null>(null);
@@ -113,6 +118,7 @@ export default function ControlResults({
   const tv = c.config.downside_vol;
   const combined = c.config.mode === "trend_tv";
   const usingTv = combined || c.config.mode === "downside_vol";
+  const temporal: TemporalSensitivity | undefined = c.temporal_sensitivity;
   const satelliteShare: number = c.config.satellite_share ?? 1;
   const destination =
     combined || c.config.mode === "trend"
@@ -255,6 +261,8 @@ export default function ControlResults({
       <PortfolioPathCharts
         titleSuffix="исходный и управляемый"
         months={c.months}
+        benchmark={benchmark}
+        gross={gross}
         paths={["baseline", "controlled"].map((k) => ({
           name: k === "baseline" ? "Исходный" : "Управляемый",
           wealth: c[k][`${side}_wealth`],
@@ -394,6 +402,9 @@ export default function ControlResults({
           Чувствительность Trend Following + TV: {c.combined_sensitivity_error}
         </p>
       )}
+      {usingTv && temporal && (
+        <ControlTemporalSensitivity sensitivity={temporal} side={side} />
+      )}
       {(c.config.mode === "trend" || combined) && (
         <Plot
           title="SMA/Momentum: активные сигналы"
@@ -526,6 +537,9 @@ export default function ControlResults({
             }}
           />
           <HistoricalTrendTable points={sensitivity} side={side} />
+          {!usingTv && temporal && (
+            <ControlTemporalSensitivity sensitivity={temporal} side={side} />
+          )}
         </>
       )}
       {c.sensitivity && c.sensitivity.scope !== "common_lookback" && (

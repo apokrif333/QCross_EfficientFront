@@ -1,6 +1,8 @@
 from dataclasses import replace
 from typing import Annotated
 
+import numpy as np
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,10 +10,18 @@ from sqlalchemy.orm import Session
 from app.analytics.bootstrap_samples import history_sha256, read_sample_spec, sample_spec
 from app.analytics.constraints import build_constraints, numbered_groups, user_allocation
 from app.analytics.control_loader import load_control_panel, transform_control_panel
-from app.analytics.data_loader import attach_references, instrument_groups, load_returns
+from app.analytics.data_loader import (
+    attach_references,
+    instrument_groups,
+    load_inflation,
+    load_returns,
+    load_validated_series,
+)
 from app.analytics.jobs import JobCapacityError
 from app.analytics.models import AnalyticsError, ReturnPanel
+from app.analytics.portfolio_simulator import simulate_portfolio
 from app.analytics.provenance import engine_identity, panel_provenance
+from app.analytics.references import real_returns
 from app.analytics.splitting import (
     MIN_COVARIANCE_TRAIN,
     MIN_COVARIANCE_VALIDATION,
@@ -29,6 +39,8 @@ from app.schemas.frontier import (
     BootstrapAnalysisRequest,
     BootstrapSamplesRequest,
     BootstrapTrendSensitivityRequest,
+    FrontierBenchmarkRequest,
+    FrontierBenchmarkResult,
     JobRead,
     JobResultRead,
     RebalancingOptimizationRequest,
@@ -263,6 +275,59 @@ def data_preview(body: AnalyticsRequest, session: DatabaseSession) -> dict:
 @router.post("/frontier", response_model=JobRead, status_code=202)
 def frontier(body: AnalyticsRequest, request: Request, session: DatabaseSession) -> dict:
     return _submit(body, request, session, "frontier")
+
+
+@router.post("/frontier-benchmark", response_model=FrontierBenchmarkResult)
+def frontier_benchmark(body: FrontierBenchmarkRequest, session: DatabaseSession) -> dict:
+    try:
+        start = pd.Period(body.start_month, freq="M")
+        end = pd.Period(body.end_month, freq="M")
+        if not 0 <= end.ordinal - start.ordinal < 10000:
+            raise AnalyticsError("Benchmark requires an ordered period of up to 10,000 months.")
+        instrument, series, rows = load_validated_series(session, body.instrument_id)
+        labels = pd.PeriodIndex([row.date for row in rows], freq="M")
+        if labels.has_duplicates:
+            raise AnalyticsError("Benchmark series has duplicate monthly observations.")
+        data = pd.Series([float(row.return_value) for row in rows], index=labels).loc[start:end]
+        if data.empty:
+            return {
+                "request": body,
+                "ticker": instrument.ticker,
+                "series_id": series.id,
+                "months": [],
+                "gross": [],
+                "net": [],
+            }
+        values = data.to_numpy()
+        inflation = None
+        if body.return_basis == "real":
+            inflation, _, version = load_inflation(session, data.index)
+            if body.inflation_version is not None and version != body.inflation_version:
+                raise HTTPException(409, "Версия данных об инфляции в расчёте Frontier изменилась.")
+            values = real_returns(values, inflation)
+        path = simulate_portfolio(
+            values[:, None],
+            [1],
+            record_history=False,
+            rebalancing_interval_months=None,
+            transaction_fee_rate=body.transaction_fee_rate,
+            capital_gains_tax_rate=body.capital_gains_tax_rate,
+            tax_months=np.asarray(data.index.month),
+            inflation_factors=1 + inflation if inflation is not None else None,
+        )
+        months = pd.period_range(data.index[0], data.index[-1], freq="M")
+        result = {
+            "request": body,
+            "ticker": instrument.ticker,
+            "series_id": series.id,
+            "months": list(map(str, months)),
+        }
+        for side in ("gross", "net"):
+            by_month = dict(zip(data.index, path[f"{side}_returns"], strict=True))
+            result[side] = [by_month.get(month) for month in months]
+        return result
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/rebalancing-optimization", response_model=JobRead, status_code=202)

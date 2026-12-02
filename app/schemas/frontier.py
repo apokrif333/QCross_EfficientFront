@@ -6,7 +6,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.analytics.constraints import user_allocation
 from app.analytics.models import CovarianceMethod, Objective, ShrinkageTarget
 from app.analytics.portfolio_simulator import TARGET_PATH_METRICS, TARGET_PATH_RATIO_METRICS
+from app.schemas.adaptive_momentum import AdaptiveJobResult
 from app.schemas.bootstrap_calibration import CalibrationProgress, CalibrationResult
+from app.schemas.pairwise_momentum import (
+    PairwiseMomentumResult,
+    RandomMarketResult,
+    TemporalMomentumResult,
+)
 from app.schemas.portfolio_controls import PortfolioControls
 
 
@@ -20,6 +26,30 @@ class WeightBounds(BaseModel):
         if self.min > self.max:
             raise ValueError("Weight bounds must satisfy min <= max.")
         return self
+
+
+MonthLabel = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+
+
+class FrontierBenchmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    instrument_id: int = Field(gt=0)
+    currency: Literal["USD"] = "USD"
+    start_month: MonthLabel
+    end_month: MonthLabel
+    return_basis: Literal["nominal", "real"] = "nominal"
+    transaction_fee_rate: float = Field(default=0, ge=0, lt=1)
+    capital_gains_tax_rate: float = Field(default=0, ge=0, le=1)
+    inflation_version: str | None = None
+
+
+class FrontierBenchmarkResult(BaseModel):
+    request: FrontierBenchmarkRequest
+    ticker: str
+    series_id: int
+    months: list[MonthLabel]
+    gross: list[float | None]
+    net: list[float | None]
 
 
 class AnalyticsRequest(BaseModel):
@@ -577,6 +607,13 @@ class JobRead(BaseModel):
         "bootstrap-combined-sensitivity",
         "bootstrap-calibration",
         "bootstrap-calibration-holdout",
+        "pairwise-momentum",
+        "pairwise-momentum-random",
+        "pairwise-momentum-temporal",
+        "adaptive-markets",
+        "adaptive-momentum",
+        "adaptive-momentum-path",
+        "adaptive-momentum-real",
     ]
     status: Literal["running", "completed", "failed", "timed_out", "cancelled"]
     submitted_at: str
@@ -605,5 +642,9 @@ class JobResultRead(JobRead):
         | BootstrapDownsideSensitivityResult
         | BootstrapCombinedSensitivityResult
         | CalibrationResult
+        | PairwiseMomentumResult
+        | RandomMarketResult
+        | TemporalMomentumResult
+        | AdaptiveJobResult
         | None
     )

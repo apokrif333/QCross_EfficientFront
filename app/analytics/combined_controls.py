@@ -12,6 +12,7 @@ from app.analytics.portfolio_controls import (
     _log_prices,
     _trend_weights,
     blend_satellite_targets,
+    capture_temporal_paths,
     control_inputs,
     downside_target_paths,
     gate_asset_exposure,
@@ -173,13 +174,22 @@ class CombinedTarget:
         return p.weights[m]
 
 
-def _simulate_paths(values, base, targets, rf, options):
+def _simulate_paths(values, base, targets, rf, options, *, include_monthly=False):
     metrics = simulate_target_paths(
-        values, base, targets, risk_free=rf, include_turnover=True, **options
+        values,
+        base,
+        targets,
+        risk_free=rf,
+        include_turnover=True,
+        include_monthly=include_monthly,
+        **options,
     )
+    keys = (*TARGET_PATH_METRICS, *TARGET_PATH_RATIO_METRICS, "annualized_turnover")
+    if include_monthly:
+        keys += ("net_returns", "gross_returns")
     return dict(
         zip(
-            (*TARGET_PATH_METRICS, *TARGET_PATH_RATIO_METRICS, "annualized_turnover"),
+            keys,
             metrics,
             strict=True,
         )
@@ -345,7 +355,7 @@ def _sensitivity_targets(signals, base, hedge, assets, rules, config, parameter_
     return combined_weights(base, hedge, grid_active, applied, config["trend"]["destination"])[0]
 
 
-def combined_sensitivity(panel, user_weights, *, sample_indices=None):
+def combined_sensitivity(panel, user_weights, *, sample_indices=None, temporal_paths=None):
     values, nominal, base, hedge, rf, assets = control_inputs(panel, user_weights)
     config = panel.control_config
     rules = combined_rules(config, base, assets)
@@ -358,6 +368,7 @@ def combined_sensitivity(panel, user_weights, *, sample_indices=None):
     parameter_points.extend(("tv_lookback", n) for n in range(1, 25))
     parameter_points.extend(("tv_target", level) for level in levels)
     synthetic = sample_indices is not None
+    capture = not synthetic and temporal_paths is not None
     indices = np.asarray(sample_indices) if synthetic else np.arange(len(values))[None, :]
     samples = []
     batch_size = max(
@@ -380,8 +391,17 @@ def combined_sensitivity(panel, user_weights, *, sample_indices=None):
                 factors.T[..., None, None] if synthetic else factors[:, None, None, None]
             )
         metrics = _simulate_paths(
-            path[..., None, :], base, targets, rf[batch][:, None, :], settings
+            path[..., None, :],
+            base,
+            targets,
+            rf[batch][:, None, :],
+            settings,
+            include_monthly=capture,
         )
+        if capture:
+            monthly = np.stack([metrics.pop(key) for key in ("net_returns", "gross_returns")])
+            points = [(key, value, i) for i, (key, value) in enumerate(parameter_points)]
+            capture_temporal_paths(temporal_paths, points, monthly[:, 0])
         samples.append(metrics)
     values_by_metric = {k: np.concatenate([s[k] for s in samples]) for k in samples[0]}
     median = {

@@ -104,6 +104,28 @@ export interface Catalog {
   engine: Engine;
   instruments: Instrument[];
 }
+export interface BenchmarkRequest {
+  instrument_id: number;
+  currency: "USD";
+  start_month: string;
+  end_month: string;
+  return_basis: "nominal" | "real";
+  transaction_fee_rate: number;
+  capital_gains_tax_rate: number;
+  inflation_version: string | null;
+}
+export interface BenchmarkHistory {
+  request: BenchmarkRequest;
+  ticker: string;
+  series_id: number;
+  months: string[];
+  gross: (number | null)[];
+  net: (number | null)[];
+}
+export interface BenchmarkSelection {
+  instrument_id: number;
+  histories: BenchmarkHistory[];
+}
 export interface Metrics {
   trading_costs?: TradingCosts;
   tax_insolvent?: boolean;
@@ -174,8 +196,10 @@ export interface FrontierResult extends BaseResult {
   portfolio_controls?: {
     months: string[];
     config?: PortfolioControls;
-    baseline: Pick<RebalancingStrategy, "net_wealth">;
-    controlled: Pick<RebalancingStrategy, "net_wealth">;
+    baseline: Pick<RebalancingStrategy, "net_wealth"> &
+      Partial<Pick<RebalancingStrategy, "gross_wealth">>;
+    controlled: Pick<RebalancingStrategy, "net_wealth"> &
+      Partial<Pick<RebalancingStrategy, "gross_wealth">>;
   };
   user_portfolio?: Portfolio | null;
   frontier: Portfolio[];
@@ -463,6 +487,28 @@ export interface BootstrapControlSample {
   baseline?: BootstrapControlPath;
   controlled?: BootstrapControlPath;
 }
+export type ControlTemporalHorizon = "5" | "10" | "20";
+export interface ControlTemporalDeltas {
+  cagr_delta: (number | null)[];
+  volatility_reduction: (number | null)[];
+  drawdown_reduction: (number | null)[];
+  sharpe_delta: (number | null)[];
+}
+export interface ControlTemporalSensitivity {
+  windows: Record<ControlTemporalHorizon, { start: string; end: string }[]>;
+  parameters: Partial<
+    Record<
+      CombinedParameter,
+      {
+        values: number[];
+        horizons: Record<
+          ControlTemporalHorizon,
+          { net: ControlTemporalDeltas; gross: ControlTemporalDeltas }[]
+        >;
+      }
+    >
+  >;
+}
 export interface TradingCosts {
   total_commissions?: number;
   annualized_commissions?: number;
@@ -608,6 +654,13 @@ export interface Job<T = Result> {
     | "bootstrap-samples"
     | "bootstrap-calibration"
     | "bootstrap-calibration-holdout"
+    | "pairwise-momentum"
+    | "pairwise-momentum-random"
+    | "pairwise-momentum-temporal"
+    | "adaptive-markets"
+    | "adaptive-momentum"
+    | "adaptive-momentum-path"
+    | "adaptive-momentum-real"
     | "bootstrap-downside-sensitivity"
     | "bootstrap-combined-sensitivity";
   bootstrap_trend_sensitivity_available?: boolean;
@@ -640,6 +693,7 @@ export interface Snapshot {
   created_at: string;
   instruments: Instrument[];
   calculations: Calculation[];
+  benchmark?: BenchmarkSelection;
 }
 export interface DemoBundle {
   catalog: Catalog;

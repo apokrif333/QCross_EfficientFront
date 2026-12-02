@@ -12,6 +12,8 @@ from app.analytics.portfolio_simulator import (
     TARGET_PATH_METRICS,
     TARGET_PATH_RATIO_METRICS,
     TRADING_METRICS,
+    _return_risk_statistics,
+    _risk_adjusted_ratios,
     allocation,
     simulate_portfolio,
     simulate_target_paths,
@@ -505,7 +507,9 @@ def controlled_train_volatilities(panel, user_weights, indices, *, calendar_star
     return metrics[TARGET_PATH_METRICS.index("net_volatility")]
 
 
-def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=None):
+def downside_sensitivity(
+    panel, user_weights, *, sample_indices=None, optimized=None, temporal_paths=None
+):
     """Sweep shared controls, varying one parameter at a time around the request."""
     values, signal_values, base, hedge, _, _ = control_inputs(panel, user_weights)
     params = panel.control_config["downside_vol"]
@@ -519,6 +523,7 @@ def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=
         for level, period in parameters
     ]
     synthetic = sample_indices is not None
+    capture = not synthetic and temporal_paths is not None
     indices = np.asarray(sample_indices) if synthetic else np.arange(len(values))[None, :]
     fingerprint = hashlib.sha256(indices.astype("<i8").tobytes()).hexdigest() if synthetic else None
     summaries = []
@@ -540,7 +545,25 @@ def downside_sensitivity(panel, user_weights, *, sample_indices=None, optimized=
                 if not synthetic
                 else (factors.T[..., None, None])
             )
-        metrics = simulate_target_paths(paths[..., None, :], base, targets, **settings)
+        metrics = simulate_target_paths(
+            paths[..., None, :], base, targets, include_monthly=capture, **settings
+        )
+        if capture:
+            strategy = (
+                f"per_asset_{params.get('destination', 'hedge')}"
+                if params.get("tv_mode") == "per_asset"
+                else "portfolio"
+            )
+            points = []
+            for i, (candidate, level, period) in enumerate(candidates):
+                if candidate != strategy:
+                    continue
+                if level == target:
+                    points.append(("tv_lookback", period, i))
+                if period == lookback:
+                    points.append(("tv_target", level, i))
+            capture_temporal_paths(temporal_paths, points, np.stack(metrics[-2:])[:, 0])
+            metrics = metrics[:-2]
         summaries.append(np.stack(metrics, axis=-1))
     samples = np.concatenate(summaries, axis=0)
 
@@ -696,7 +719,7 @@ def analyze_bootstrap_trend_sensitivity(panel, *, user_weights, _sample_indices)
     }
 
 
-def _trend_sensitivity(panel, user_weights, configured_path):
+def _trend_sensitivity(panel, user_weights, configured_path, *, temporal_paths=None):
     values, signal_values, base, hedge, rf, assets = control_inputs(panel, user_weights)
     trend = panel.control_config["trend"]
     rules = trend["asset_rules"]
@@ -705,6 +728,7 @@ def _trend_sensitivity(panel, user_weights, configured_path):
         return []
     configured_periods = {rule["lookback_months"] for rule in enabled_rules.values()}
     points = []
+    returns = []
     for lookback in TREND_LOOKBACKS:
         path = configured_path
         if configured_periods != {lookback}:
@@ -733,6 +757,13 @@ def _trend_sensitivity(panel, user_weights, configured_path):
                 "net": path["net"],
                 "trading_costs": {k: path[k] for k in COST_METRICS},
             }
+        )
+        if temporal_paths is not None:
+            returns.append((path["net_returns"], path["gross_returns"]))
+    if temporal_paths is not None:
+        temporal_paths["trend_lookback"] = (
+            list(TREND_LOOKBACKS),
+            np.asarray(returns).swapaxes(0, 1),
         )
     return points
 
@@ -829,6 +860,82 @@ def _single_asset_sensitivity(
     return points
 
 
+def capture_temporal_paths(output, parameter_points, monthly):
+    for parameter in dict.fromkeys(point[0] for point in parameter_points):
+        pairs = sorted((value, i) for key, value, i in parameter_points if key == parameter)
+        values, indices = zip(*pairs, strict=True)
+        output[parameter] = (list(values), monthly[:, indices])
+
+
+def _temporal_window_stats(monthly, rf, span):
+    returns = monthly[..., span]
+    cagr, vol, dd, _ = _return_risk_statistics(returns, 1.0)
+    sharpe, _ = _risk_adjusted_ratios(returns, rf[span])
+    return cagr, vol, dd, sharpe
+
+
+def _temporal_deltas(managed, passive, managed_alive, passive_alive):
+    def risk_reduction(active, baseline):
+        return 100 * (
+            1
+            - np.divide(active, baseline, out=np.full_like(active, np.nan), where=baseline > 1e-12)
+        )
+
+    def column(values, side):
+        return [
+            float(value) if valid and np.isfinite(value) else None
+            for value, valid in zip(values[side], alive[side], strict=True)
+        ]
+
+    cagr, vol, dd, sharpe = managed
+    base_cagr, base_vol, base_dd, base_sharpe = (metric[:, None] for metric in passive)
+    deltas = {
+        "cagr_delta": 100 * (cagr - base_cagr),
+        "volatility_reduction": risk_reduction(vol, base_vol),
+        "drawdown_reduction": risk_reduction(dd, base_dd),
+        "sharpe_delta": sharpe - base_sharpe,
+    }
+    alive = managed_alive & passive_alive[:, None]
+    return {
+        side: {key: column(values, i) for key, values in deltas.items()}
+        for i, side in enumerate(("net", "gross"))
+    }
+
+
+def _temporal_sensitivity(months, rf, baseline, paths):
+    passive = np.asarray([baseline["net_returns"], baseline["gross_returns"]])
+
+    # A portfolio that reached zero before a window has no starting capital.
+    def opening_positive(monthly):
+        live = ~np.logical_or.accumulate(monthly <= -1, axis=-1)
+        return np.concatenate((np.ones_like(live[..., :1]), live[..., :-1]), axis=-1)
+
+    passive_alive = opening_positive(passive)
+    alive = {key: opening_positive(monthly) for key, (_, monthly) in paths.items()}
+    windows = {}
+    parameters = {key: {"values": values, "horizons": {}} for key, (values, _) in paths.items()}
+    for years in (5, 10, 20):
+        width = years * 12
+        horizon = str(years)
+        windows[horizon] = []
+        for parameter in parameters.values():
+            parameter["horizons"][horizon] = []
+        for start in range(0, len(months) - width + 1, 12):
+            stop = start + width
+            span = slice(start, stop)
+            windows[horizon].append({"start": str(months[start]), "end": str(months[stop - 1])})
+            passive_stats = _temporal_window_stats(passive, rf, span)
+            for key, (_, monthly) in paths.items():
+                deltas = _temporal_deltas(
+                    _temporal_window_stats(monthly, rf, span),
+                    passive_stats,
+                    alive[key][..., start],
+                    passive_alive[..., start],
+                )
+                parameters[key]["horizons"][horizon].append(deltas)
+    return {"windows": windows, "parameters": parameters}
+
+
 def attach_control_results(panel, result, user_weights):
     if not panel.controls_enabled:
         return
@@ -838,9 +945,13 @@ def attach_control_results(panel, result, user_weights):
         result["portfolio_controls"] = controls
     controls["months"] = [str(m) for m in panel.returns.index]
     controls["source_metadata"] = panel.control_metadata
+    temporal_paths = {}
     if panel.control_config["mode"] == "downside_vol":
         controls["downside_sensitivity"] = downside_sensitivity(
-            panel, user_weights, optimized=_historical_downside_benchmark(result)
+            panel,
+            user_weights,
+            optimized=_historical_downside_benchmark(result),
+            temporal_paths=temporal_paths,
         )
     if panel.control_config["mode"] == "trend_tv":
         from app.analytics.combined_controls import combined_sensitivity, summarize_comparison
@@ -848,7 +959,9 @@ def attach_control_results(panel, result, user_weights):
         row = controls.pop("strategy_metrics", None)
         controls["combined_comparison"] = summarize_comparison([row] if row else [], requested=1)
         try:
-            controls["combined_sensitivity"] = combined_sensitivity(panel, user_weights)
+            controls["combined_sensitivity"] = combined_sensitivity(
+                panel, user_weights, temporal_paths=temporal_paths
+            )
         except AnalyticsError as exc:
             controls["combined_sensitivity_error"] = str(exc)
     if (
@@ -856,9 +969,16 @@ def attach_control_results(panel, result, user_weights):
         and result.get("methodology") != "stationary_bootstrap"
         and controls.get("sensitivity", {}).get("scope") != "common_lookback"
     ):
-        points = _trend_sensitivity(panel, user_weights, controls["controlled"])
+        points = _trend_sensitivity(
+            panel, user_weights, controls["controlled"], temporal_paths=temporal_paths
+        )
         if points:
             controls["sensitivity"] = {"scope": "common_lookback", "points": points}
+    if temporal_paths:
+        *_, rf, _assets = control_inputs(panel, user_weights)
+        controls["temporal_sensitivity"] = _temporal_sensitivity(
+            panel.returns.index, rf, controls["baseline"], temporal_paths
+        )
     if "folds" in result:
         for fold in result["folds"]:
             period = fold["validation"]

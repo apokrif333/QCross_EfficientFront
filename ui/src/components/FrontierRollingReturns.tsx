@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
 import type { Data, Layout } from "plotly.js";
-import type { FrontierResult } from "../types";
+import type { BenchmarkHistory, FrontierResult } from "../types";
 import { number, percent, escapeHtml } from "../lib/display";
+import {
+  calendarReturns,
+  matchedBenchmark,
+  type WealthPath,
+} from "../lib/benchmark";
 import {
   rollingReturnDifferences,
   rollingReturns,
@@ -10,7 +15,13 @@ import { linearQuantile } from "../lib/statistics";
 import Plot from "./Plot";
 import ConditionalReturns from "./ConditionalReturns";
 
-function availablePaths(result: FrontierResult) {
+type RollingPath = WealthPath & {
+  id: string;
+  name: string;
+  managedWealth?: WealthPath["wealth"];
+};
+
+function availablePaths(result: FrontierResult): RollingPath[] {
   const control = result.portfolio_controls;
   const passive = control?.baseline?.net_wealth;
   const managed = control?.controlled?.net_wealth;
@@ -97,17 +108,67 @@ const dateRange = ({ start, end }: { start: string; end: string }) =>
 
 export default function FrontierRollingReturns({
   result,
+  benchmark,
+  benchmarkSelected = !!benchmark,
+  gross = false,
 }: {
   result: FrontierResult;
+  benchmark?: BenchmarkHistory;
+  benchmarkSelected?: boolean;
+  gross?: boolean;
 }) {
-  const paths = availablePaths(result);
+  const paths = useMemo(() => availablePaths(result), [result]);
+  const side = gross ? "gross" : "net";
+  const control = result.portfolio_controls;
+  const history = (result.user_portfolio ?? result.selected_portfolio).metrics
+    ?.wealth_history;
+  const research = useMemo(() => {
+    const wealth = control
+      ? control.controlled[`${side}_wealth`]
+      : history?.[side];
+    const months = control?.months ?? history?.months;
+    return wealth && months && wealth.length === months.length + 1
+      ? { months, wealth }
+      : undefined;
+  }, [control, history, side]);
+  const paired = useMemo(
+    () =>
+      research && benchmark ? matchedBenchmark(research, benchmark, side) : [],
+    [research, benchmark, side],
+  );
+  const annualRows = useMemo(
+    () => (research ? calendarReturns(research, benchmark, side) : []),
+    [research, benchmark, side],
+  );
+  const basis =
+    result.return_basis ?? result.reproducibility.api_request?.return_basis;
+  const researchLabel = control ? "Управляемый" : "Пассивный";
+  const benchmarkPath =
+    research && benchmark
+      ? {
+          id: "benchmark-difference",
+          name: `Benchmark − ${control ? "управляемый" : "пассивный"} портфель`,
+          ...research,
+        }
+      : undefined;
+  const choices: RollingPath[] = benchmarkPath
+    ? [...paths, benchmarkPath]
+    : paths;
+  const yearsByPath = (id: string, months: string[]) =>
+    Math.floor(
+      (id === "benchmark-difference"
+        ? Math.max(0, ...paired.map((segment) => segment.months.length))
+        : months.length) / 12,
+    );
   const [pathId, setPathId] = useState(paths[0]?.id);
   const [futureYears, setFutureYears] = useState(1);
-  const path = paths.find(({ id }) => id === pathId) ?? paths[0];
-  const managedWealth =
-    path && "managedWealth" in path ? path.managedWealth : undefined;
-  const comparing = managedWealth !== undefined;
-  const maxYears = Math.floor((path?.months.length ?? 0) / 12);
+  const path = choices.find(({ id }) => id === pathId) ?? paths[0];
+  const managedWealth = path?.managedWealth;
+  const comparingBenchmark = path?.id === "benchmark-difference";
+  const comparing = managedWealth !== undefined || comparingBenchmark;
+  const leftLabel = comparingBenchmark ? "Benchmark" : "Пассивный";
+  const rightLabel = comparingBenchmark ? researchLabel : "Управляемый";
+  const maxYears = path ? yearsByPath(path.id, path.months) : 0;
   const [yearsInput, setYearsInput] = useState(String(Math.min(5, maxYears)));
   const [lowInput, setLowInput] = useState("15");
   const [highInput, setHighInput] = useState("85");
@@ -115,13 +176,22 @@ export default function FrontierRollingReturns({
   const validYears = Number.isInteger(years) && years >= 1 && years <= maxYears;
   const { points, customdata } = useMemo(() => {
     if (!path) return { points: [], customdata: [] };
-    if (managedWealth) {
-      const points = rollingReturnDifferences(
-        path.months,
-        path.wealth,
-        managedWealth,
-        years,
-      );
+    if (managedWealth || comparingBenchmark) {
+      const points = comparingBenchmark
+        ? paired.flatMap(({ start, months, benchmarkWealth }) =>
+            rollingReturnDifferences(
+              months,
+              benchmarkWealth,
+              path.wealth.slice(start, start + months.length + 1),
+              years,
+            ),
+          )
+        : rollingReturnDifferences(
+            path.months,
+            path.wealth,
+            managedWealth!,
+            years,
+          );
       return {
         points,
         customdata: points.map((point) => [
@@ -133,7 +203,14 @@ export default function FrontierRollingReturns({
     }
     const points = rollingReturns(path.months, path.wealth, years);
     return { points, customdata: points.map(dateRange) };
-  }, [path?.months, path?.wealth, managedWealth, years]);
+  }, [
+    path?.months,
+    path?.wealth,
+    managedWealth,
+    comparingBenchmark,
+    paired,
+    years,
+  ]);
   const bars = useMemo<Data[]>(
     () => [
       {
@@ -145,11 +222,11 @@ export default function FrontierRollingReturns({
           color: points.map(({ value }) => valueColor(value)),
         },
         hovertemplate: comparing
-          ? "%{customdata[0]}<br>Пассивный: %{customdata[1]:.2%}<br>Управляемый: %{customdata[2]:.2%}<br>Разница: %{y:+.2f} п. п.<extra></extra>"
+          ? `%{customdata[0]}<br>${leftLabel}: %{customdata[1]:.2%}<br>${rightLabel}: %{customdata[2]:.2%}<br>Разница: %{y:+.2f} п. п.<extra></extra>`
           : "%{customdata}<br>Годовая доходность: %{y:.2%}<extra></extra>",
       },
     ],
-    [points, customdata, comparing],
+    [points, customdata, comparing, leftLabel, rightLabel],
   );
   const sorted = useMemo(
     () => [...points].sort((a, b) => a.value - b.value),
@@ -196,21 +273,22 @@ export default function FrontierRollingReturns({
       {path ? (
         <>
           <div className="rolling-controls">
-            {paths.length > 1 && (
+            {choices.length > 1 && (
               <label>
                 Портфель
                 <select
                   value={path.id}
                   onChange={(event) => {
-                    const next = paths.find(
+                    const next = choices.find(
                       ({ id }) => id === event.target.value,
                     )!;
                     setPathId(next.id);
-                    const limit = Math.floor(next.months.length / 12);
-                    if (years > limit) setYearsInput(String(limit));
+                    const limit = yearsByPath(next.id, next.months);
+                    if (limit > 0 && years > limit)
+                      setYearsInput(String(limit));
                   }}
                 >
-                  {paths.map(({ id, name }) => (
+                  {choices.map(({ id, name }) => (
                     <option key={id} value={id}>
                       {name}
                     </option>
@@ -232,11 +310,17 @@ export default function FrontierRollingReturns({
             </label>
           </div>
           <p className="hint">
-            {comparing
-              ? "Разница годовых доходностей после издержек за одинаковые окна. Значения выше нуля означают преимущество пассивного портфеля."
-              : "Годовая доходность после комиссий. Начало каждого следующего окна сдвигается на один месяц."}
+            {comparingBenchmark
+              ? `Сравнение ${gross ? "Gross" : "Net"} за одинаковые календарные окна. Положительная разница означает преимущество Benchmark.`
+              : comparing
+                ? "Разница годовых доходностей после издержек за одинаковые окна. Значения выше нуля означают преимущество пассивного портфеля."
+                : "Годовая доходность после комиссий. Начало каждого следующего окна сдвигается на один месяц."}
           </p>
-          {!validYears ? (
+          {comparingBenchmark && maxYears < 1 ? (
+            <p role="status">
+              Для сравнения нужен хотя бы один общий непрерывный год.
+            </p>
+          ) : !validYears ? (
             <p role="status">Введите целое число лет от 1 до {maxYears}.</p>
           ) : points.length === 0 ? (
             <p role="status">
@@ -339,11 +423,11 @@ export default function FrontierRollingReturns({
                         />
                       </div>
                       <small>
-                        {comparing ? "Пассивный выше" : "Положительные"}:{" "}
+                        {comparing ? `${leftLabel} выше` : "Положительные"}:{" "}
                         {positive} ({percent(positive / values.length)})
                       </small>
                       <small>
-                        {comparing ? "Управляемый выше" : "Отрицательные"}:{" "}
+                        {comparing ? `${rightLabel} выше` : "Отрицательные"}:{" "}
                         {negative} ({percent(negative / values.length)})
                       </small>
                       {flat > 0 && (
@@ -435,6 +519,64 @@ export default function FrontierRollingReturns({
         <p className="hint">
           Для графика нужен расчёт Frontier с сохранённой историей капитала.
         </p>
+      )}
+      {research && (
+        <section aria-labelledby="calendar-returns-title">
+          <h3 id="calendar-returns-title">Доходность по календарным годам</h3>
+          <p className="hint">
+            {basis === "real" ? "Real" : "Nominal"} · {gross ? "Gross" : "Net"}
+          </p>
+          <div className="table-scroll">
+            <table aria-labelledby="calendar-returns-title">
+              <thead>
+                <tr>
+                  <th>Год</th>
+                  {benchmarkSelected && (
+                    <th>
+                      Доходность Benchmark
+                      {benchmark && ` · ${benchmark.ticker}`}
+                    </th>
+                  )}
+                  <th>
+                    Доходность{" "}
+                    {control ? "управляемого портфеля" : "пассивного портфеля"}
+                  </th>
+                  {benchmarkSelected && <th>Портфель − Benchmark, п. п.</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {annualRows.map((row) => (
+                  <tr key={row.year}>
+                    <th scope="row" title={`${row.first} — ${row.last}`}>
+                      {row.year}
+                      {row.annotation && ` · ${row.annotation}`}
+                    </th>
+                    {benchmarkSelected && <td>{percent(row.reference, 2)}</td>}
+                    <td>{percent(row.user, 2)}</td>
+                    {benchmarkSelected && (
+                      <td
+                        style={{
+                          color:
+                            row.difference == null
+                              ? undefined
+                              : row.difference > 0
+                                ? "#167344"
+                                : row.difference < 0
+                                  ? colors.negative
+                                  : undefined,
+                        }}
+                      >
+                        {row.difference == null
+                          ? "—"
+                          : `${row.difference > 0 ? "+" : ""}${number(row.difference * 100, 2)}`}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
     </section>
   );

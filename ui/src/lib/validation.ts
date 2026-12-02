@@ -3,6 +3,46 @@ import type { AssetTrendSensitivitySeries, Kind } from "../types";
 const n = z.number().finite(),
   hash = z.string().regex(/^[a-f0-9]{64}$/),
   weights = z.record(z.string(), n);
+const calendarMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+export const benchmarkSelectionSchema = z
+  .object({
+    instrument_id: n.int().positive(),
+    histories: z.array(
+      z
+        .object({
+          request: z.object({
+            instrument_id: n.int().positive(),
+            currency: z.literal("USD"),
+            start_month: calendarMonth,
+            end_month: calendarMonth,
+            return_basis: z.enum(["nominal", "real"]),
+            transaction_fee_rate: n.min(0).lt(1),
+            capital_gains_tax_rate: n.min(0).max(1),
+            inflation_version: z.string().nullable(),
+          }),
+          ticker: z.string().min(1),
+          series_id: n.int().positive(),
+          months: z.array(calendarMonth).max(10000),
+          gross: z.array(n.min(-1).nullable()),
+          net: z.array(n.min(-1).nullable()),
+        })
+        .refine(
+          ({ request, months, gross, net }) =>
+            request.start_month <= request.end_month &&
+            months.length === gross.length &&
+            months.length === net.length &&
+            months.every(
+              (m, i) =>
+                m >= request.start_month &&
+                m <= request.end_month &&
+                (i === 0 || m > months[i - 1]),
+            ),
+        ),
+    ),
+  })
+  .refine(({ instrument_id, histories }) =>
+    histories.every((h) => h.request.instrument_id === instrument_id),
+  );
 const bounds = z
   .object({ min: n.min(0).max(1), max: n.min(0).max(1) })
   .refine((b) => b.min <= b.max);
@@ -528,6 +568,29 @@ const combinedSensitivity = z.object({
     )
     .min(1),
 });
+const temporalHorizon = z.enum(["5", "10", "20"]);
+const temporalDeltas = z.object({
+  cagr_delta: z.array(n.nullable()),
+  volatility_reduction: z.array(n.nullable()),
+  drawdown_reduction: z.array(n.nullable()),
+  sharpe_delta: z.array(n.nullable()),
+});
+const controlTemporalSensitivity = z.object({
+  windows: z.record(
+    temporalHorizon,
+    z.array(z.object({ start: calendarMonth, end: calendarMonth })),
+  ),
+  parameters: z.partialRecord(
+    z.enum(["trend_lookback", "tv_lookback", "tv_target"]),
+    z.object({
+      values: z.array(n.positive()).min(1),
+      horizons: z.record(temporalHorizon, z.array(z.object({
+        net: temporalDeltas,
+        gross: temporalDeltas,
+      }))),
+    }),
+  ),
+});
 const combinedDistribution = z.object({
   mean: n.nullable(),
   median: n.nullable(),
@@ -567,6 +630,7 @@ const base = z.object({
       downside_sensitivity: downsideSensitivity.optional(),
       combined_sensitivity: combinedSensitivity.optional(),
       combined_comparison: combinedComparison.optional(),
+      temporal_sensitivity: controlTemporalSensitivity.optional(),
     })
     .passthrough()
     .nullish(),

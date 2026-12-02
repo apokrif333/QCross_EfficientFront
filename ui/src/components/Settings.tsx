@@ -13,6 +13,9 @@ export default function Settings({
   observations,
   portfolioCV = false,
   bootstrap = false,
+  benchmarkId,
+  onBenchmarkChange,
+  benchmarkLocked,
 }: {
   value: ApiRequest;
   instruments: Instrument[];
@@ -22,6 +25,9 @@ export default function Settings({
   observations?: number;
   portfolioCV?: boolean;
   bootstrap?: boolean;
+  benchmarkId?: number;
+  onBenchmarkChange?: (id: number | undefined) => void;
+  benchmarkLocked?: boolean;
 }) {
   const selected = instruments.filter((i) =>
       value.instrument_ids.includes(i.id),
@@ -115,6 +121,34 @@ export default function Settings({
         <button className="secondary full" type="button" onClick={onPreview}>
           Проверить период и пропуски
         </button>
+        {onBenchmarkChange && (
+          <HelpField
+            label="Benchmark"
+            help="Эталон Buy & Hold для исторического сравнения во Frontier."
+          >
+            <select
+              value={benchmarkId ?? ""}
+              disabled={benchmarkLocked}
+              onChange={(e) =>
+                onBenchmarkChange(
+                  e.target.value ? Number(e.target.value) : undefined,
+                )
+              }
+            >
+              <option value="">Без Benchmark</option>
+              {benchmarkId !== undefined &&
+                !instruments.some((i) => i.id === benchmarkId) && (
+                  <option value={benchmarkId}>Инструмент {benchmarkId}</option>
+                )}
+              {instruments.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.ticker}
+                  {i.name && ` · ${i.name}`}
+                </option>
+              ))}
+            </select>
+          </HelpField>
+        )}
         <HelpField
           label="Метод ковариации"
           help="Способ оценки риска и совместных изменений активов. Используется в Frontier, Cross-validation, Bootstrap и Resampled Frontier."

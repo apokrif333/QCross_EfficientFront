@@ -16,18 +16,32 @@ class JobCapacityError(RuntimeError):
 
 
 CALIBRATION_KINDS = {"bootstrap-calibration", "bootstrap-calibration-holdout"}
+PROGRESS_KINDS = CALIBRATION_KINDS | {
+    "pairwise-momentum",
+    "pairwise-momentum-random",
+    "pairwise-momentum-temporal",
+    "adaptive-markets",
+    "adaptive-momentum",
+}
 
 
 def _worker(connection, panel, kind: str, options: dict) -> None:
     # Imports inside the worker keep process management independent of numerical code.
     from threadpoolctl import threadpool_limits
 
+    from app.analytics.adaptive_markets import create_markets
+    from app.analytics.adaptive_momentum import adaptive_path, adaptive_real, analyze_adaptive
     from app.analytics.bootstrap import analyze_bootstrap, analyze_resampled_frontier
     from app.analytics.bootstrap_calibration import analyze_calibration
     from app.analytics.bootstrap_samples import generate_bootstrap_samples, read_indices
     from app.analytics.combined_controls import analyze_bootstrap_combined_sensitivity
     from app.analytics.cross_validation import analyze_cross_validation
     from app.analytics.frontier import analyze_frontier
+    from app.analytics.pairwise_momentum import (
+        analyze_pairwise_momentum,
+        analyze_random_market,
+        analyze_temporal_stability,
+    )
     from app.analytics.portfolio_controls import (
         analyze_asset_trend_sensitivity,
         analyze_bootstrap_downside_sensitivity,
@@ -51,6 +65,13 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         "bootstrap-combined-sensitivity": analyze_bootstrap_combined_sensitivity,
         "bootstrap-calibration": analyze_calibration,
         "bootstrap-calibration-holdout": analyze_calibration,
+        "pairwise-momentum": analyze_pairwise_momentum,
+        "pairwise-momentum-random": analyze_random_market,
+        "pairwise-momentum-temporal": analyze_temporal_stability,
+        "adaptive-markets": create_markets,
+        "adaptive-momentum": analyze_adaptive,
+        "adaptive-momentum-path": adaptive_path,
+        "adaptive-momentum-real": adaptive_real,
     }
     try:
         api_request = options.pop("_api_request", None)
@@ -61,7 +82,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
             progress = update
             connection.send({"progress": update})
 
-        if kind in CALIBRATION_KINDS:
+        if kind in PROGRESS_KINDS:
             options["_report_progress"] = report_progress
         validation_file = options.pop("_bootstrap_validation_file", None)
         if validation_file is not None:
@@ -127,6 +148,7 @@ class _Job:
     calibration_details: dict | None = None
     calibration_holdout_job_id: str | None = None
     calibration_holdout_period: tuple | None = None
+    pairwise_source: tuple[Any, dict] | None = None
 
 
 class AnalyticsJobs:
@@ -146,7 +168,13 @@ class AnalyticsJobs:
         self.lock = RLock()
 
     def _timeout(self, job: _Job) -> float:
-        return max(self.timeout, 600) if job.kind in CALIBRATION_KINDS else self.timeout
+        if job.kind == "adaptive-momentum":
+            return max(self.timeout, 1800)
+        return (
+            max(self.timeout, 600)
+            if job.kind in CALIBRATION_KINDS | {"pairwise-momentum-random"}
+            else self.timeout
+        )
 
     def _finish(self, job: _Job) -> None:
         if job.process.is_alive():
@@ -227,10 +255,12 @@ class AnalyticsJobs:
             job = _Job(
                 job_id, kind, datetime.now(UTC).isoformat(), time.monotonic(), process, reader
             )
-            if kind in CALIBRATION_KINDS:
+            if kind in PROGRESS_KINDS:
                 job.progress = {"phase": "starting", "completed_steps": 0}
             if kind == "bootstrap-calibration":
                 job.calibration_source = (panel, options)
+            if kind == "pairwise-momentum":
+                job.pairwise_source = (panel, options)
             try:
                 process.start()
             except Exception:
@@ -308,6 +338,70 @@ class AnalyticsJobs:
                 job.status, job.error = "cancelled", "Calibration cancelled."
                 self._finish(job)
             return self._read(job)
+
+    def _completed_pairwise(self, job_id: str):
+        job = self.jobs.get(job_id)
+        if job is None or job.pairwise_source is None:
+            raise LookupError("The historical Momentum job was not found or has expired.")
+        if job.status != "completed":
+            raise ValueError("Complete the historical Momentum analysis first.")
+        return job
+
+    def submit_pairwise_temporal(self, job_id: str, settings: dict) -> dict:
+        with self.lock:
+            self.refresh()
+            job = self._completed_pairwise(job_id)
+            panel, options = job.pairwise_source
+            costs = {
+                key: options[key]
+                for key in ("plateau_tolerance", "transaction_fee_rate", "capital_gains_tax_rate")
+            }
+            return self.submit(
+                panel, "pairwise-momentum-temporal", {**costs, **settings, "_api_request": settings}
+            )
+
+    def submit_pairwise_random(
+        self, job_id: str, temporal_job_id: str | None = None, interval_index: int | None = None
+    ) -> dict:
+        with self.lock:
+            self.refresh()
+            job = self._completed_pairwise(job_id)
+            panel, options = job.pairwise_source
+            if temporal_job_id is None:
+                return self.submit(
+                    panel,
+                    "pairwise-momentum-random",
+                    {**options, "_historical": job.result["best"]},
+                )
+            temporal = self.jobs.get(temporal_job_id)
+            if temporal is None or temporal.kind != "pairwise-momentum-temporal":
+                raise LookupError("The temporal Momentum job was not found or has expired.")
+            if temporal.status != "completed" or temporal.result["historical_job_id"] != job_id:
+                raise ValueError("Complete the temporal analysis on this historical sample first.")
+            intervals = temporal.result["intervals"]
+            if interval_index is None or not 0 <= interval_index < len(intervals):
+                raise ValueError("Choose an evaluated historical interval.")
+            row = intervals[interval_index]
+            lookback = temporal.result["lookback"]
+            return self.submit(
+                panel,
+                "pairwise-momentum-random",
+                {
+                    **options,
+                    "_api_request": {
+                        "historical_job_id": job_id,
+                        "temporal_job_id": temporal_job_id,
+                        "interval_index": interval_index,
+                    },
+                    "_temporal": {"start": row["start"], "end": row["end"], "lookback": lookback},
+                    "_historical": {
+                        "interval": {
+                            **row["best"],
+                            "median_timing_premium": row["median_timing_premium"][lookback - 1],
+                        }
+                    },
+                },
+            )
 
     def submit_bootstrap_sensitivity(self, job_id: str, *, mode: str) -> dict:
         with self.lock:

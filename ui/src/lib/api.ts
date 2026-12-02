@@ -1,6 +1,8 @@
 import type {
   ApiRequest,
   AssetTrendSensitivitySeries,
+  BenchmarkHistory,
+  BenchmarkRequest,
   BootstrapControlCache,
   BootstrapSamplesResult,
   BootstrapTrendSensitivity,
@@ -13,6 +15,14 @@ import type {
   Result,
 } from "../types";
 import { hasCompleteAssetTrendMetrics, requestSchemaFor } from "./validation";
+import type { AdaptiveJob } from "./adaptiveMomentum";
+import type {
+  MomentumRequest,
+  MomentumResult,
+  RandomMarketResult,
+  TemporalMomentumResult,
+  TemporalSettings,
+} from "./pairwiseMomentum";
 import type {
   CalibrationDetail,
   CalibrationPreview,
@@ -75,6 +85,17 @@ export async function requestJson<T>(
 }
 export const fetchCatalog = (signal?: AbortSignal) =>
   requestJson<Catalog>("/api/v1/analytics/catalog", {}, signal);
+export function fetchBenchmark(body: BenchmarkRequest, signal: AbortSignal) {
+  return requestJson<BenchmarkHistory>(
+    "/api/v1/analytics/frontier-benchmark",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    signal,
+  );
+}
 export async function runJob(
   kind: Kind,
   body: ApiRequest,
@@ -275,6 +296,60 @@ export function fetchCalibrationDetail(
 
 export function cancelCalibration(jobId: string) {
   return requestJson<Job>(CALIBRATION_PATH + "/" + jobId, { method: "DELETE" });
+}
+
+export function runPairwiseMomentum(
+  request: MomentumRequest,
+  onProgress: (job: Job<MomentumResult>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<MomentumResult>(
+    "pairwise-momentum",
+    request,
+    onProgress,
+    signal,
+  );
+}
+
+export function runRandomMarket(
+  jobId: string,
+  onProgress: (job: Job<RandomMarketResult>) => void,
+  signal: AbortSignal,
+  temporal?: { temporal_job_id: string; interval_index: number },
+) {
+  return submitJob<RandomMarketResult>(
+    "pairwise-momentum-random",
+    { historical_job_id: jobId, ...temporal },
+    onProgress,
+    signal,
+  );
+}
+
+export function runTemporalMomentum(
+  jobId: string,
+  settings: TemporalSettings,
+  onProgress: (job: Job<TemporalMomentumResult>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<TemporalMomentumResult>(
+    "pairwise-momentum-temporal",
+    { historical_job_id: jobId, ...settings },
+    onProgress,
+    signal,
+  );
+}
+
+export function runAdaptiveLab<T>(
+  kind:
+    | "adaptive-markets"
+    | "adaptive-momentum"
+    | "adaptive-momentum-path"
+    | "adaptive-momentum-real",
+  body: object,
+  onProgress: (job: Job<AdaptiveJob<T>>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<AdaptiveJob<T>>(kind, body, onProgress, signal);
 }
 
 async function submitJob<T>(

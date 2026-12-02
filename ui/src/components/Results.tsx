@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Data, PlotMouseEvent } from "plotly.js";
 import type {
+  BenchmarkHistory,
   BootstrapResult,
   BootstrapObjective,
   Calculation,
@@ -545,18 +546,24 @@ export function FrontierView({
   instruments,
   compare = false,
   controlGross = false,
+  onGrossChange,
+  benchmark,
 }: {
   calculation: Calculation;
   related: Calculation[];
   instruments: Instrument[];
   compare?: boolean;
   controlGross?: boolean;
+  onGrossChange?: (value: boolean) => void;
+  benchmark?: BenchmarkHistory;
 }) {
   const [selected, setSelected] = useState<{
     label: string;
     portfolio: Portfolio;
   } | null>(null);
-  const [gross, setGross] = useState(false);
+  const [localGross, setLocalGross] = useState(false);
+  const gross = onGrossChange ? controlGross : localGross;
+  const setGross = onGrossChange ?? setLocalGross;
   useEffect(() => setSelected(null), [controlGross]);
   const result = calculation.result as FrontierResult;
   const wealthHistory = (result.user_portfolio ?? result.selected_portfolio)
@@ -799,6 +806,8 @@ export function FrontierView({
           <PortfolioPathCharts
             titleSuffix={historyLabel}
             months={wealthHistory.months}
+            benchmark={benchmark}
+            gross={gross}
             paths={[
               {
                 name: result.user_portfolio ? "Ваш портфель" : "Выбранная цель",

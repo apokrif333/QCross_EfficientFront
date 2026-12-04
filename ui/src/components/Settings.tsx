@@ -48,38 +48,40 @@ export default function Settings({
   return (
     <div className="settings">
       <fieldset disabled={locked}>
-        <h2>Групповые ограничения</h2>
-        <div className="bounds heading">
-          <span>Группа</span>
-          <span>Min %</span>
-          <span>Max %</span>
+        <h2 className="settings-subheading">Групповые ограничения</h2>
+        <div className="group-limits">
+          <div className="bounds heading">
+            <span>Группа</span>
+            <span>Min %</span>
+            <span>Max %</span>
+          </div>
+          {groups.map((g) => {
+            const name = `Group ${g}`,
+              b = value.group_constraints[name] ?? { min: 0, max: 1 };
+            return (
+              <div className="bounds" key={g}>
+                <span>Группа {g}</span>
+                {(["min", "max"] as const).map((k) => (
+                  <input
+                    key={k}
+                    aria-label={`Группа ${g} ${k === "min" ? "минимум" : "максимум"} %`}
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    value={b[k] * 100}
+                    onChange={(e) =>
+                      set("group_constraints", {
+                        ...value.group_constraints,
+                        [name]: { ...b, [k]: +e.target.value / 100 },
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            );
+          })}
         </div>
-        {groups.map((g) => {
-          const name = `Group ${g}`,
-            b = value.group_constraints[name] ?? { min: 0, max: 1 };
-          return (
-            <div className="bounds" key={g}>
-              <span>Группа {g}</span>
-              {(["min", "max"] as const).map((k) => (
-                <input
-                  key={k}
-                  aria-label={`Группа ${g} ${k === "min" ? "минимум" : "максимум"} %`}
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="any"
-                  value={b[k] * 100}
-                  onChange={(e) =>
-                    set("group_constraints", {
-                      ...value.group_constraints,
-                      [name]: { ...b, [k]: +e.target.value / 100 },
-                    })
-                  }
-                />
-              ))}
-            </div>
-          );
-        })}
         {!!Object.keys(legacy).length && (
           <details>
             <summary>Ограничения сохранённого сценария</summary>
@@ -198,7 +200,7 @@ export default function Settings({
             </select>
           </HelpField>
         )}
-        <div className="help-field">
+        <div className="settings-field">
           <label>База доходности</label>
           <div className="segmented" role="group" aria-label="База доходности">
             {(["nominal", "real"] as const).map((basis) => (
@@ -374,7 +376,7 @@ export default function Settings({
             })}
           </select>
         </label>
-        <details open>
+        <details className="settings-disclosure" open>
           <summary>Stationary Bootstrap</summary>
           <div className="two">
             <HelpField

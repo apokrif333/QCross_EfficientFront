@@ -1,14 +1,24 @@
 import logging
-from datetime import UTC, datetime
+from calendar import monthrange
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import Instrument, MonthlyReturn, ReturnImport, ReturnRevision, ReturnSeries
 from app.ingestion.returns import ValidatedReturnData
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class HistoryUpdate:
+    previous_start: date | None
+    new_start: date | None
+    prepended: int
+    latest_added: date | None
 
 
 class ReturnRepository:
@@ -243,3 +253,99 @@ class ReturnRepository:
                 result,
             )
             return result
+
+    def extend_history(
+        self,
+        session: Session,
+        series_id: int,
+        data: ValidatedReturnData,
+        *,
+        recent_from: date | None,
+        recent_through: date,
+    ) -> HistoryUpdate:
+        """Insert published months at the boundaries of an existing series."""
+        data.require_valid()
+        if session.bind is not None and session.bind.dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        series = session.scalar(
+            select(ReturnSeries).where(ReturnSeries.id == series_id).with_for_update()
+        )
+        if series is None:
+            raise ValueError("Monthly refresh requires an existing return series")
+        instrument = session.get(Instrument, series.instrument_id)
+        if (
+            instrument is None
+            or instrument.source_symbol != data.source_symbol
+            or series.source != data.source
+            or data.source != self.source
+            or series.currency != data.currency
+            or series.frequency != "monthly"
+            or series.return_type != "nominal_total_return"
+        ):
+            raise ValueError("Downloaded data do not match the existing return series")
+
+        previous_start = session.scalar(
+            select(func.min(MonthlyReturn.date)).where(MonthlyReturn.series_id == series_id)
+        )
+        earlier = []
+        if previous_start is not None and data.start_date < previous_start.replace(day=1):
+            boundary = previous_start.replace(day=1)
+            if data.end_date < boundary - timedelta(days=1):
+                raise ValueError("Published early history does not reach the existing first month")
+            earlier = [item for item in data.observations if item.date < boundary]
+
+        recent = []
+        if recent_from is not None:
+            first = recent_from.replace(day=1)
+            if previous_start is not None:
+                first = max(first, previous_start.replace(day=1))
+            stored = {
+                day.replace(day=1)
+                for day in session.scalars(
+                    select(MonthlyReturn.date).where(
+                        MonthlyReturn.series_id == series_id,
+                        MonthlyReturn.date.between(first, recent_through),
+                    )
+                )
+            }
+            published = {item.date.replace(day=1): item for item in data.observations}
+            while first <= recent_through:
+                if first not in stored:
+                    observation = published.get(first)
+                    if observation is None:
+                        break
+                    recent.append(observation)
+                first += timedelta(days=monthrange(first.year, first.month)[1])
+
+        if earlier or recent:
+            session.add_all(
+                MonthlyReturn(
+                    series_id=series_id,
+                    date=observation.date,
+                    return_value=observation.return_value,
+                    quality_flag=observation.quality_flag,
+                    source_metadata=dict(
+                        observation.source_metadata,
+                        extracted_at=data.extracted_at.isoformat(),
+                        source_url=data.source_url,
+                    ),
+                )
+                for observation in (*earlier, *recent)
+            )
+            start, end, count = session.execute(
+                select(
+                    func.min(MonthlyReturn.date),
+                    func.max(MonthlyReturn.date),
+                    func.count(),
+                ).where(MonthlyReturn.series_id == series_id)
+            ).one()
+            series.start_date = start
+            series.end_date = end
+            series.observation_count = count
+            series.last_updated_at = datetime.now(UTC)
+        return HistoryUpdate(
+            previous_start,
+            earlier[0].date if earlier else previous_start,
+            len(earlier),
+            recent[-1].date if recent else None,
+        )

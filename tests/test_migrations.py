@@ -26,6 +26,7 @@ def test_migration_upgrade_schema_and_downgrade(
                 "ingestion_states",
                 "return_series",
                 "monthly_returns",
+                "monthly_refresh_state",
                 "return_revisions",
                 "return_imports",
             } <= set(tables)

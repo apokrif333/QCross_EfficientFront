@@ -60,8 +60,19 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
     p5: 0.2,
     p95: 0.7,
     percentile: 0.98,
+    p_value: 0.0319,
     samples: [0.2, 0.7, 0.5],
   };
+  const fixed = points.map((point) => ({
+    ...distribution,
+    lookback: point.lookback,
+    historical: point.timing_premium,
+    sd: 0.005,
+    positive_share: 0.6,
+    plateau_share: Number(point.plateau) / 2,
+    samples: Array.from({ length: 500 }, () => point.timing_premium),
+  }));
+  let randomJobs = 0;
   const random = {
     sample_sha256: "matched",
     generations: 500,
@@ -72,6 +83,18 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
         plateau_share: distribution,
         median_timing_premium: { ...distribution, historical: 0.005 },
       },
+      intervals: {
+        lookback: 10,
+        plateau_share: { ...distribution, p_value: 1 },
+        median_timing_premium: { ...distribution, historical: 0.013 },
+      },
+    },
+    fixed_lookbacks: {
+      full: fixed,
+      intervals: fixed.map((row) => ({
+        ...row,
+        historical: row.historical + 0.01,
+      })),
     },
   };
   const temporalRows = [
@@ -153,6 +176,7 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
     }),
   );
   await page.route("**/api/v1/analytics/pairwise-momentum-random", (route) => {
+    randomJobs += 1;
     const body = route.request().postDataJSON();
     expect(body).toEqual(
       body.temporal_job_id
@@ -181,11 +205,13 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
           ...random,
           temporal: { start: "1991-01", end: "2000-12", lookback: 10 },
           comparisons: { interval: random.comparisons.full },
+          fixed_lookbacks: { interval: fixed },
         },
       },
     }),
   );
   await page.goto("/");
+  await expect(page.locator(".js-plotly-plot")).toHaveCount(1);
   await page.getByRole("button", { name: "Live", exact: true }).click();
   await page.getByLabel("Начало", { exact: true }).fill("1990-01-01");
   await page.getByLabel("Конец", { exact: true }).fill("2020-12-31");
@@ -240,9 +266,16 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
       .getByLabel("Исторический интервал")
       .getByRole("option", { name: /Весь период оценки/ }),
   ).toHaveCount(1);
-  await expect(
-    page.getByRole("table", { name: "Сводка по MOM" }).getByRole("row"),
-  ).toHaveCount(37);
+  const summary = page.getByRole("region", { name: "Сводка по MOM" });
+  const summaryPeriods = summary.getByRole("rowheader");
+  await expect(summaryPeriods).toHaveCount(36);
+  await expect(summaryPeriods.first()).toHaveText("1");
+  await summary
+    .getByRole("button", { name: "MOM, мес.", exact: true })
+    .last()
+    .click();
+  await expect(summaryPeriods.first()).toHaveText("36");
+  await expect(summaryPeriods.last()).toHaveText("1");
   await page.getByLabel("Исторический интервал").selectOption("1");
   await page.getByLabel("MOM для просмотра метрик, месяцев").selectOption("10");
   await expect(
@@ -259,6 +292,48 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
       .getByText("98.0%")
       .first(),
   ).toBeVisible();
+  const randomTable = page.getByRole("table", {
+    name: "Распределение Random Market",
+    exact: true,
+  });
+  await expect(
+    randomTable.getByRole("columnheader", { name: "Permutation p-value" }),
+  ).toBeVisible();
+  const fixedTable = page.getByRole("table", {
+    name: "Random Market по фиксированным MOM",
+    exact: true,
+  });
+  await expect(fixedTable.getByRole("row")).toHaveCount(37);
+  await expect(
+    page
+      .getByRole("img", { name: "Timing Premium фиксированных MOM" })
+      .getByText("Random P5–P95"),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("img", { name: "Устойчивость гиперпараметров" })
+      .getByText("Эмпирический перцентиль"),
+  ).toBeVisible();
+  const histogram = page.getByLabel("MOM для гистограммы, месяцев");
+  await histogram.selectOption("36");
+  const chosen = page.getByRole("img", {
+    name: "Распределение Timing Premium · MOM 36",
+    exact: true,
+  });
+  await expect(chosen.locator(".barlayer")).toBeVisible();
+  expect(
+    await chosen
+      .locator(".js-plotly-plot")
+      .evaluate(
+        (plot) => (plot as HTMLElement & { data: { x: number[] }[] }).data[0].x,
+      ),
+  ).toHaveLength(500);
+  await page.getByLabel("Выборка Random Market").selectOption("intervals");
+  await expect(
+    fixedTable.getByRole("row").nth(1).getByText("1.00 п. п.", { exact: true }),
+  ).toBeVisible();
+  await expect(randomTable.getByText("1.0000")).toBeVisible();
+  expect(randomJobs).toBe(1);
   await expect(page.getByLabel("Горизонт оценки")).toHaveValue("10");
   await expect(
     page.getByLabel("MOM для анализа во времени, месяцев"),
@@ -303,6 +378,8 @@ test("pairwise Momentum opens its own charts and runs Random Market on the compl
       .getByRole("table", { name: "Распределение Random Market по интервалу" })
       .getByText("Медианная Timing Premium MOM 10"),
   ).toBeVisible();
+  await expect(fixedTable).toHaveCount(2);
+  expect(randomJobs).toBe(2);
   await page
     .getByLabel("MOM для анализа во времени, месяцев")
     .selectOption("12");

@@ -448,11 +448,18 @@ it("plots a single labeled point per common period with drawdown on X and CAGR o
   const table = screen.getByRole("table", {
     name: "Показатели по периодам SMA/Momentum",
   });
-  expect(
-    within(table)
-      .getAllByRole("columnheader")
-      .map((cell) => cell.textContent),
-  ).toEqual(["Период", "CAGR", "Vol", "DD", "Sharpe", "Sortino", "Calmar"]);
+  for (const label of [
+    "Период",
+    "CAGR",
+    "Vol",
+    "DD",
+    "Sharpe",
+    "Sortino",
+    "Calmar",
+  ])
+    expect(
+      within(table).getByRole("columnheader", { name: label }),
+    ).toBeVisible();
   const rows = within(table).getAllByRole("row").slice(1);
   expect(within(rows[0]).getByRole("rowheader")).toHaveTextContent("1 мес.");
   expect(within(rows[35]).getByRole("rowheader")).toHaveTextContent("36 мес.");
@@ -461,6 +468,16 @@ it("plots a single labeled point per common period with drawdown on X and CAGR o
   expect(first[0]).toHaveStyle({ backgroundColor: "rgb(188, 245, 188)" });
   expect(first[2]).toHaveStyle({ backgroundColor: "rgb(188, 245, 188)" });
   expect(last[2]).toHaveStyle({ backgroundColor: "rgb(245, 188, 188)" });
+  fireEvent.click(within(table).getByRole("button", { name: "DD" }));
+  const sortedRows = within(table).getAllByRole("row").slice(1);
+  expect(sortedRows[0]).toBe(rows[35]);
+  expect(sortedRows[35]).toBe(rows[0]);
+  expect(within(sortedRows[0]).getAllByRole("cell")[2]).toHaveStyle({
+    backgroundColor: "rgb(245, 188, 188)",
+  });
+  expect(within(sortedRows[35]).getAllByRole("cell")[2]).toHaveStyle({
+    backgroundColor: "rgb(188, 245, 188)",
+  });
   fireEvent.click(screen.getByRole("button", { name: "После комиссий" }));
   expect(sensitivity().data[0].x).toEqual(
     points.map((p) => p.gross.maximum_drawdown),

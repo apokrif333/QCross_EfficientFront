@@ -344,8 +344,10 @@ export default function BootstrapCalibration({
   const stale = mode === "live" && !!live && key !== live.key;
   const tickers = new Map(instruments.map((asset) => [asset.id, asset.ticker]));
   return (
-    <section className="card">
-      <h2>Bootstrap Block Length Calibration</h2>
+    <section className="card settings-panel">
+      <h2 className="settings-panel-title">
+        Bootstrap Block Length Calibration
+      </h2>
       <p className="hint">
         Каждый прогноз строится из Train и оценивается на последующих реальных
         доходностях. Меньший Score означает лучший вероятностный прогноз.
@@ -366,7 +368,9 @@ export default function BootstrapCalibration({
             .
           </p>
           <fieldset disabled={!!busy} className="calibration-fields">
-            <legend>Настройки калибровки</legend>
+            <legend className="settings-subheading">
+              Настройки калибровки
+            </legend>
             <div className="calibration-grid">
               <label>
                 Начальная историческая дата
@@ -490,6 +494,7 @@ export default function BootstrapCalibration({
           </fieldset>
           <div className="calibration-actions">
             <button
+              className="secondary"
               disabled={
                 !!busy ||
                 body.instrument_ids.length < 2 ||

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { percent } from "../lib/display";
 import { drawdownGroups, pastReturnGroups } from "../lib/conditionalReturns";
 import { trendHeatmap } from "../lib/statistics";
+import { useTableSort } from "./useTableSort";
 
 type Path = {
   id: string;
@@ -20,7 +21,7 @@ function Years({
   setValue: (n: number) => void;
 }) {
   return (
-    <label>
+    <label className="settings-field">
       {label}
       <select value={value} onChange={(e) => setValue(Number(e.target.value))}>
         {Array.from({ length: 30 }, (_, i) => (
@@ -39,11 +40,11 @@ export default function ConditionalReturns({ paths }: { paths: Path[] }) {
   const [pastYears, setPastYears] = useState(10);
   const [futureYears, setFutureYears] = useState(10);
   const path = paths.find((p) => p.id === selected) ?? paths[0];
-  const draw = useMemo(
+  const drawGroups = useMemo(
     () => (path ? drawdownGroups(path.wealth, drawYears * 12) : []),
     [path?.wealth, drawYears],
   );
-  const past = useMemo(
+  const pastGroups = useMemo(
     () =>
       path
         ? pastReturnGroups(
@@ -54,6 +55,17 @@ export default function ConditionalReturns({ paths }: { paths: Path[] }) {
           )
         : [],
     [path?.wealth, path?.months, pastYears, futureYears],
+  );
+  type Metric = "index" | "count" | "mean" | "median" | "p5" | "p95";
+  const { rows: draw, header: drawHeader } = useTableSort(
+    drawGroups,
+    (row, key: Metric | "share") => row[key],
+    { column: "index", direction: "ascending" },
+  );
+  const { rows: past, header: pastHeader } = useTableSort(
+    pastGroups,
+    (row, key: Metric) => row[key],
+    { column: "index", direction: "ascending" },
   );
   const drawColors = {
     share: trendHeatmap(draw.map((g) => g.share)),
@@ -71,7 +83,7 @@ export default function ConditionalReturns({ paths }: { paths: Path[] }) {
   if (!path) return null;
   return (
     <section aria-label="Условная будущая доходность">
-      <label>
+      <label className="settings-field">
         Исследуемый портфель
         <select value={path.id} onChange={(e) => setSelected(e.target.value)}>
           {paths.map((p) => (
@@ -96,13 +108,15 @@ export default function ConditionalReturns({ paths }: { paths: Path[] }) {
           <table aria-label="Будущая доходность и текущая просадка">
             <thead>
               <tr>
-                <th>Диапазон текущей просадки</th>
-                <th>Количество наблюдений</th>
-                <th>Доля наблюдений</th>
-                <th>Средняя будущая CAGR</th>
-                <th>Медианная будущая CAGR</th>
-                <th>P5 будущей CAGR</th>
-                <th>P95 будущей CAGR</th>
+                {drawHeader("index", "Диапазон текущей просадки", {
+                  firstDirection: "ascending",
+                })}
+                {drawHeader("count", "Количество наблюдений")}
+                {drawHeader("share", "Доля наблюдений")}
+                {drawHeader("mean", "Средняя будущая CAGR")}
+                {drawHeader("median", "Медианная будущая CAGR")}
+                {drawHeader("p5", "P5 будущей CAGR")}
+                {drawHeader("p95", "P95 будущей CAGR")}
               </tr>
             </thead>
             <tbody>
@@ -158,13 +172,15 @@ export default function ConditionalReturns({ paths }: { paths: Path[] }) {
           <table aria-label="Будущая и прошлая доходность">
             <thead>
               <tr>
-                <th>Квантильная группа</th>
+                {pastHeader("index", "Квантильная группа", {
+                  firstDirection: "ascending",
+                })}
                 <th>Диапазон прошлой CAGR</th>
-                <th>Количество наблюдений</th>
-                <th>Средняя будущая CAGR</th>
-                <th>Медианная будущая CAGR</th>
-                <th>P5 будущей CAGR</th>
-                <th>P95 будущей CAGR</th>
+                {pastHeader("count", "Количество наблюдений")}
+                {pastHeader("mean", "Средняя будущая CAGR")}
+                {pastHeader("median", "Медианная будущая CAGR")}
+                {pastHeader("p5", "P5 будущей CAGR")}
+                {pastHeader("p95", "P95 будущей CAGR")}
               </tr>
             </thead>
             <tbody>

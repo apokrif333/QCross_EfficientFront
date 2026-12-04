@@ -89,13 +89,12 @@ class ThresholdPolicy:
         if not np.isfinite(self.threshold) or self.threshold <= 0:
             raise AnalyticsError("Relative threshold must be finite and positive.")
 
+    def hits(self, actual, target):
+        relative = np.divide(actual, target, out=np.ones_like(actual), where=target > 0)
+        return (target > 0) & (np.abs(relative - 1) >= self.threshold - 1e-12)
+
     def triggers(self, state):
-        positive = state.target_weights > 0
-        relative = np.zeros_like(state.target_weights)
-        relative[positive] = np.abs(
-            state.actual_weights[positive] / state.target_weights[positive] - 1
-        )
-        hits = np.flatnonzero(positive & (relative >= self.threshold - 1e-12))
+        hits = np.flatnonzero(self.hits(state.actual_weights, state.target_weights))
         return hits.tolist() if hits.size else None
 
 
@@ -303,6 +302,9 @@ def simulate_target_paths(
     rebalancing_interval_months=12,
     include_turnover=False,
     include_monthly=False,
+    threshold_policy=None,
+    liquidate=False,
+    include_rebalancing_details=False,
 ):
     """Run known end-of-month targets across scenarios, retaining only summary metrics.
 
@@ -348,6 +350,11 @@ def simulate_target_paths(
     tax_fractions = np.zeros_like(fees)
     unpaid = np.zeros_like(fees)
     turnover = np.zeros_like(fees) if include_turnover else None
+    if include_rebalancing_details:
+        counts = np.zeros_like(fees)
+        invested_months = np.zeros_like(fees)
+        weight_sums = np.zeros(targets.shape[1:])
+        deviations = np.zeros_like(weight_sums)
     annual_gain = np.zeros_like(fees) if basis is not None else None
     if basis is not None:
         _, tax_closes = _tax_calendar(len(values), tax_months, inflation_factors)
@@ -360,6 +367,12 @@ def simulate_target_paths(
     previous_wealth = 1.0
     previous_gross_wealth = 1.0
     for month, (returns, desired) in enumerate(zip(values, targets, strict=True)):
+        if include_rebalancing_details:
+            before = positions.sum(axis=-1, keepdims=True)
+            weight_sums += np.divide(
+                positions, before, out=np.zeros_like(positions), where=before > 0
+            )
+            invested_months += before[..., 0] > 0
         if basis is not None and inflation_factors is not None:
             basis /= inflation_factors[month]
             annual_gain /= np.reshape(
@@ -369,18 +382,44 @@ def simulate_target_paths(
         gross_positions = gross_positions * (1 + returns)
         wealth = positions.sum(axis=-1, keepdims=True)
         close = basis is not None and tax_closes[month]
-        if month + 1 < len(values) or close:
+        terminal_sale = liquidate and month + 1 == len(values)
+        if month + 1 < len(values) or close or terminal_sale or include_rebalancing_details:
             actual = np.divide(positions, wealth, out=np.zeros_like(positions), where=wealth > 0)
+            if include_rebalancing_details:
+                np.maximum(deviations, np.abs(actual - target), out=deviations)
             if month + 1 < len(values):
-                signal = (
+                scheduled = (
                     policy.scheduled(month + 1)
-                    | (np.max(np.abs(desired - target), axis=-1) > 1e-10)
-                ) & (wealth[..., 0] > 0)
+                    if threshold_policy is None
+                    else threshold_policy.hits(actual, target).any(axis=-1)
+                )
+                signal = (scheduled | (np.max(np.abs(desired - target), axis=-1) > 1e-10)) & (
+                    wealth[..., 0] > 0
+                )
                 trade = signal & (np.max(np.abs(actual - desired), axis=-1) > 1e-12)
                 target = np.where(signal[..., None], desired, target)
             else:
                 trade = np.zeros(fees.shape, dtype=bool)
-            execution = (trade | (annual_gain > 0)) if close else trade
+            if include_rebalancing_details:
+                counts += trade
+            if terminal_sale:
+                nav = np.broadcast_to(wealth[..., 0], fees.shape)
+                sale_cost = nav * transaction_fee_rate
+                available = nav - sale_cost
+                if basis is not None:
+                    liability = np.maximum(annual_gain + available - basis.sum(axis=-1), 0)
+                    liability *= capital_gains_tax_rate
+                    paid = np.minimum(liability, available)
+                    available = available - paid
+                    tax += paid
+                    unpaid += liability - paid
+                    tax_fractions += np.divide(paid, nav, out=np.zeros_like(paid), where=nav > 0)
+                fee_fractions += transaction_fee_rate * (nav > 0)
+                fees += sale_cost
+                if turnover is not None:
+                    turnover += nav > 0
+                wealth = available[..., None]
+            execution = (trade | (annual_gain > 0)) if close and not terminal_sale else trade
             if np.any(execution):
                 pretrade_wealth = np.broadcast_to(wealth, (*trade.shape, 1))[execution]
                 execution_targets = (
@@ -486,6 +525,19 @@ def simulate_target_paths(
         metrics += (turnover * (12 / len(values)),)
     if include_monthly:
         metrics += (monthly, gross_monthly)
+    if include_rebalancing_details:
+        metrics += (
+            {
+                "counts": counts,
+                "average_weights": np.divide(
+                    weight_sums,
+                    invested_months[..., None],
+                    out=np.zeros_like(weight_sums),
+                    where=invested_months[..., None] > 0,
+                ),
+                "maximum_deviations": deviations,
+            },
+        )
     return metrics
 
 

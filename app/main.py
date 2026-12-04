@@ -12,6 +12,7 @@ from app.analytics.jobs import AnalyticsJobs
 from app.api.router import router
 from app.config import Settings, get_settings
 from app.db.session import make_engine, make_session_factory
+from app.ingestion.lazyportfolio.monthly_refresh import MonthlyRefresh
 
 
 def create_app(settings: Settings | None = None, *, engine: Engine | None = None) -> FastAPI:
@@ -24,6 +25,7 @@ def create_app(settings: Settings | None = None, *, engine: Engine | None = None
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         monitor = asyncio.create_task(_app.state.analytics_jobs.monitor())
+        _app.state.monthly_refresh.trigger()
         try:
             yield
         finally:
@@ -31,11 +33,15 @@ def create_app(settings: Settings | None = None, *, engine: Engine | None = None
             with suppress(asyncio.CancelledError):
                 await monitor
             _app.state.analytics_jobs.close()
+            await _app.state.monthly_refresh.close()
             if engine is None:
                 application_engine.dispose()
 
     application = FastAPI(title="QCross Instrument API", version="0.1.0", lifespan=lifespan)
     application.state.session_factory = make_session_factory(application_engine)
+    application.state.monthly_refresh = MonthlyRefresh(
+        settings, application_engine, application.state.session_factory
+    )
     application.state.bootstrap_samples_dir = settings.bootstrap_samples_dir
     application.state.adaptive_markets_dir = settings.adaptive_markets_dir
     application.state.analytics_jobs = AnalyticsJobs(

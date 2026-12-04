@@ -550,57 +550,67 @@ export default function ControlResults({
       )}
       <details>
         <summary>Сигналы и сделки Net</summary>
-        <table>
-          <tbody>
-            {c.controlled.events.map((e: any, i: number) => (
-              <tr key={i}>
-                <td>
-                  {e.month_index < 0
-                    ? "Начальная покупка"
-                    : c.months[e.month_index]}
-                </td>
-                <td>
-                  {eventLabels[e.kind] ?? eventLabels[e.reason] ?? e.kind}
-                  {e.capital_gains_tax > 0 && (
-                    <small>
-                      Уплачено налога: ${number(e.capital_gains_tax, 5)}
-                    </small>
-                  )}
-                  {e.unpaid_capital_gains_tax > 0 && (
-                    <small>
-                      Непогашенный налог: $
-                      {number(e.unpaid_capital_gains_tax, 5)}
-                    </small>
-                  )}
-                  <br />
-                  {e.control_state?.entries?.length > 0 &&
-                    `Вход: ${e.control_state.entries.map(name).join(", ")}`}
-                  {e.control_state?.exits?.length > 0 &&
-                    ` Выход: ${e.control_state.exits.map(name).join(", ")}`}
-                </td>
-                <td>
-                  {percent(
-                    e.turnover *
-                      (result.simulation_settings?.transaction_fee_rate ?? 0),
-                    4,
-                  )}
-                </td>
-                <td>
-                  {c.assets.map(
-                    (a: string, index: number) =>
-                      Math.abs(e.trades[index]) > 1e-12 && (
-                        <small key={a}>
-                          {name(a)}:{" "}
-                          {e.trades[index] > 0 ? "покупка" : "продажа"} $
-                          {number(Math.abs(e.trades[index]), 5)}
-                        </small>
-                      ),
-                  )}
-                </td>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Месяц</th>
+                <th scope="col">Событие</th>
+                <th scope="col">Комиссия, % капитала</th>
+                <th scope="col">Сделки, $</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {c.controlled.events.map((e: any, i: number) => (
+                <tr key={i}>
+                  <td>
+                    {e.month_index < 0
+                      ? "Начальная покупка"
+                      : c.months[e.month_index]}
+                  </td>
+                  <td>
+                    {eventLabels[e.kind] ?? eventLabels[e.reason] ?? e.kind}
+                    {e.capital_gains_tax > 0 && (
+                      <small>
+                        Уплачено налога: ${number(e.capital_gains_tax, 5)}
+                      </small>
+                    )}
+                    {e.unpaid_capital_gains_tax > 0 && (
+                      <small>
+                        Непогашенный налог: $
+                        {number(e.unpaid_capital_gains_tax, 5)}
+                      </small>
+                    )}
+                    <br />
+                    {e.control_state?.entries?.length > 0 &&
+                      `Вход: ${e.control_state.entries.map(name).join(", ")}`}
+                    {e.control_state?.exits?.length > 0 &&
+                      ` Выход: ${e.control_state.exits.map(name).join(", ")}`}
+                  </td>
+                  <td>
+                    {percent(
+                      e.turnover *
+                        (result.simulation_settings?.transaction_fee_rate ?? 0),
+                      4,
+                    )}
+                  </td>
+                  <td>
+                    {c.assets.map(
+                      (a: string, index: number) =>
+                        Math.abs(e.trades[index]) > 1e-12 && (
+                          <small key={a}>
+                            {name(a)}:{" "}
+                            {e.trades[index] > 0 ? "покупка" : "продажа"} $
+                            {number(Math.abs(e.trades[index]), 5)}
+                          </small>
+                        ),
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </details>
       {result.folds && (
         <details>

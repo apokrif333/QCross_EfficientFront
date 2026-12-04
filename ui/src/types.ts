@@ -649,6 +649,8 @@ export interface Job<T = Result> {
   job_id: string;
   kind:
     | Kind
+    | "stability-samples"
+    | "stability-analysis"
     | "asset-trend-sensitivity"
     | "bootstrap-trend-sensitivity"
     | "bootstrap-samples"

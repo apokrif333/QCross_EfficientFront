@@ -16,6 +16,7 @@ import {
 } from "../lib/calibration";
 import CalibrationDistributions from "./CalibrationDistributions";
 import Plot from "./Plot";
+import { useTableSort } from "./useTableSort";
 
 function ScoreTable({
   matrix,
@@ -78,6 +79,19 @@ export default function CalibrationResults({
   const [metric, setMetric] = useState<CalibrationScore>("crps");
   const [showHorizons, setShowHorizons] = useState(false);
   const [length, setLength] = useState(result.optimal_length);
+  const rankTable = useTableSort(
+    result.ranking.map((row, i) => ({ ...row, rank: i + 1 })),
+    (
+      row,
+      key:
+        | "rank"
+        | "length"
+        | "score"
+        | "relative_difference"
+        | Exclude<CalibrationScore, "crps">,
+    ) => row[key],
+    { column: "rank", direction: "ascending" },
+  );
   const ranking = [...result.ranking].sort((a, b) => a.length - b.length);
   const lengths = ranking.map((row) => row.length);
   const baseline = ranking.find((row) => row.length === 12);
@@ -285,21 +299,36 @@ export default function CalibrationResults({
             <table>
               <thead>
                 <tr>
-                  <th>Место</th>
-                  <th>L, мес.</th>
-                  <th>Normalized CRPS</th>
-                  <th>К минимуму</th>
-                  {Object.values(SCORE_LABELS)
-                    .slice(1)
-                    .map((label) => (
-                      <th key={label}>{label}</th>
-                    ))}
+                  {rankTable.header("rank", "Место", {
+                    firstDirection: "ascending",
+                  })}
+                  {rankTable.header("length", "L, мес.", {
+                    firstDirection: "ascending",
+                  })}
+                  {rankTable.header("score", "Normalized CRPS", {
+                    firstDirection: "ascending",
+                  })}
+                  {rankTable.header("relative_difference", "К минимуму", {
+                    firstDirection: "ascending",
+                  })}
+                  {(
+                    [
+                      "energy",
+                      "temporal_returns",
+                      "temporal_absolute",
+                      "cross_asset",
+                    ] as const
+                  ).map((key) =>
+                    rankTable.header(key, SCORE_LABELS[key], {
+                      firstDirection: "ascending",
+                    }),
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {result.ranking.map((row, rank) => (
+                {rankTable.rows.map((row) => (
                   <tr key={row.length}>
-                    <td>{rank + 1}</td>
+                    <td>{row.rank}</td>
                     <th>{row.length}</th>
                     <td>{scoreNumber(row.score)}</td>
                     <td>{scorePercent(row.relative_difference)}</td>
@@ -437,24 +466,26 @@ export default function CalibrationResults({
                   ? "Исключение одного Fold"
                   : "Исключение одного горизонта"}
               </h4>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Исключён</th>
-                    <th>Best L</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(rows).map(([id, best]) => (
-                    <tr key={id}>
-                      <td>
-                        {kind === "fold" ? "Fold " + id : horizonLabel(id)}
-                      </td>
-                      <td>{best ?? "—"}</td>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Исключён</th>
+                      <th>Best L</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {Object.entries(rows).map(([id, best]) => (
+                      <tr key={id}>
+                        <td>
+                          {kind === "fold" ? "Fold " + id : horizonLabel(id)}
+                        </td>
+                        <td>{best ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           ))}
         </details>

@@ -43,7 +43,11 @@ import {
   type Comparison,
 } from "./lib/snapshot";
 import RebalancingView from "./components/RebalancingView";
+import RebalancingStabilityLab from "./components/RebalancingStabilityLab";
 import Settings from "./components/Settings";
+import MonthlyHistoryStatus, {
+  useMonthlyHistory,
+} from "./components/MonthlyHistoryStatus";
 import AssetBuilder from "./components/AssetBuilder";
 import PortfolioControls from "./components/PortfolioControls";
 import ControlResults from "./components/ControlResults";
@@ -116,6 +120,8 @@ function demoCalculations(bundle: DemoBundle, combined = false) {
 export default function App() {
   const [mode, setMode] = useState<Mode>("demo"),
     [tab, setTab] = useState<Tab>("Frontier");
+  const monthlyHistory = useMonthlyHistory(tab);
+  const historyRevision = monthlyHistory?.history_revision;
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [demo, setDemo] = useState<DemoBundle | null>(null);
   const [request, setRequest] = useState<ApiRequest>(DEFAULT_REQUEST),
@@ -138,6 +144,24 @@ export default function App() {
     Record<string, BenchmarkHistory>
   >({});
   const [benchmarkNotice, setBenchmarkNotice] = useState("");
+  const currentHistoryRevision = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (
+      mode !== "live" ||
+      !historyRevision ||
+      currentHistoryRevision.current === historyRevision
+    )
+      return;
+    currentHistoryRevision.current = historyRevision;
+    setBenchmarkCache({});
+    const abort = new AbortController();
+    void fetchCatalog(abort.signal)
+      .then((latest) => {
+        if (!abort.signal.aborted) setCatalog(latest);
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [mode, historyRevision]);
   const [commonObservations, setCommonObservations] = useState<
     number | undefined
   >();
@@ -230,7 +254,7 @@ export default function App() {
       abort.abort();
     };
     // Other estimation settings do not alter the aligned observations.
-  }, [mode, periodKey, momentumTabOpen]);
+  }, [mode, periodKey, momentumTabOpen, historyRevision]);
   useEffect(() => {
     let active = true;
     loadDemo()
@@ -293,7 +317,7 @@ export default function App() {
           setBenchmarkNotice(`Benchmark: ${reason.message}`);
       });
     return () => abort.abort();
-  }, [mode, tab, benchmarkOptions, cachedBenchmark]);
+  }, [mode, tab, benchmarkOptions, cachedBenchmark, historyRevision]);
   const bootstrapSource = bootstrapSources.current[request.covariance_method];
   const bootstrapJobId =
     mode === "live" &&
@@ -902,6 +926,7 @@ export default function App() {
           />
         </div>
       </header>
+      <MonthlyHistoryStatus status={monthlyHistory} />
       <div className="intro">
         <div>
           <div className="eyebrow">RESEARCH WORKSPACE</div>
@@ -932,7 +957,7 @@ export default function App() {
             !loaded &&
             demo &&
             demoCalculations(demo, true).length > 0 && (
-              <label>
+              <label className="settings-field">
                 Пример Demo
                 <select
                   value={
@@ -989,7 +1014,9 @@ export default function App() {
       >
         <aside hidden={tab === "Bootstrap Calibration" || momentumTabOpen}>
           <details className="settings-shell" open>
-            <summary>Настройки расчёта</summary>
+            <summary className="settings-panel-title">
+              Настройки расчёта
+            </summary>
             {mode === "demo" && !loaded && (
               <p className="demo-note">
                 Demo показывает реальные сохранённые расчёты VTI / TLT / GLD.
@@ -1335,6 +1362,14 @@ export default function App() {
                   instruments={instruments}
                 />
               )}
+            {tab === "Rebalancing Optimization" && (
+              <RebalancingStabilityLab
+                request={request}
+                instruments={instruments}
+                locked={mode !== "live" || !!busy}
+                historyRevision={historyRevision}
+              />
+            )}
             {tab !== "Snapshot" && !visible && !rebalancingBlocked && (
               <div className="empty">
                 <span>↗</span>

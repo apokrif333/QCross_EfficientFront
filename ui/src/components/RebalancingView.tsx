@@ -14,6 +14,7 @@ import {
 } from "../lib/tradingCosts";
 import Plot from "./Plot";
 import { drawdowns } from "./PortfolioPathCharts";
+import { useTableSort } from "./useTableSort";
 
 const columns = [
   ["annualized_cagr", "CAGR"],
@@ -66,8 +67,6 @@ export default function RebalancingView({
 }) {
   const [gross, setGross] = useState(false),
     [selected, setSelected] = useState("calendar_12");
-  const [sort, setSort] = useState<SortKey>("annualized_cagr"),
-    [descending, setDescending] = useState(true);
   const [riskAxis, setRiskAxis] = useState<"volatility" | "drawdown">(
     "volatility",
   );
@@ -110,17 +109,12 @@ export default function RebalancingView({
       ? `${number(v == null ? null : v * 100, 2)} п.п.`
       : percent(v);
   };
-  const rows = [...r.strategies].sort((a, b) => {
-    const x = value(a, sort),
-      y = value(b, sort);
-    return x == null
-      ? y == null
-        ? 0
-        : 1
-      : y == null
-        ? -1
-        : (descending ? -1 : 1) * (x - y);
-  });
+  const { rows, header } = useTableSort(
+    r.strategies,
+    (row, key: SortKey | "strategy") =>
+      key === "strategy" ? row.label : value(row, key),
+    { column: "annualized_cagr", direction: "descending" },
+  );
   const active = r.strategies.find((s) => s.id === selected) ?? r.strategies[0];
   const plotData = useMemo(() => {
     const hover = (s: RebalancingStrategy) =>
@@ -222,29 +216,8 @@ export default function RebalancingView({
         <table aria-label="Сравнение правил ребалансировки">
           <thead>
             <tr>
-              <th>Стратегия</th>
-              {visibleColumns.map(([key, label]) => (
-                <th
-                  key={key}
-                  aria-sort={
-                    sort === key
-                      ? descending
-                        ? "descending"
-                        : "ascending"
-                      : "none"
-                  }
-                >
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      setSort(key);
-                      setDescending(sort === key ? !descending : true);
-                    }}
-                  >
-                    {label}
-                  </button>
-                </th>
-              ))}
+              {header("strategy", "Стратегия", { firstDirection: "ascending" })}
+              {visibleColumns.map(([key, label]) => header(key, label))}
             </tr>
           </thead>
           <tbody>
@@ -255,7 +228,8 @@ export default function RebalancingView({
               >
                 <td>
                   <button
-                    className="secondary"
+                    className="text-button"
+                    type="button"
                     onClick={() => setSelected(s.id)}
                   >
                     {s.label}

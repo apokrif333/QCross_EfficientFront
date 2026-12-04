@@ -22,6 +22,8 @@ PROGRESS_KINDS = CALIBRATION_KINDS | {
     "pairwise-momentum-temporal",
     "adaptive-markets",
     "adaptive-momentum",
+    "stability-samples",
+    "stability-analysis",
 }
 
 
@@ -49,6 +51,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         has_enabled_trend_rules,
     )
     from app.analytics.rebalancing import analyze_rebalancing
+    from app.analytics.rebalancing_stability import analyze_stability, generate_stability
     from app.analytics.rolling_efficiency import analyze_rolling_efficiency
 
     handlers = {
@@ -59,6 +62,8 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         "resampled-frontier": analyze_resampled_frontier,
         "rolling-efficiency": analyze_rolling_efficiency,
         "rebalancing-optimization": analyze_rebalancing,
+        "stability-samples": generate_stability,
+        "stability-analysis": analyze_stability,
         "asset-trend-sensitivity": analyze_asset_trend_sensitivity,
         "bootstrap-trend-sensitivity": analyze_bootstrap_trend_sensitivity,
         "bootstrap-downside-sensitivity": analyze_bootstrap_downside_sensitivity,
@@ -103,6 +108,11 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
             bootstrap_control_source = (panel, user_weights, indices_file)
         with threadpool_limits(limits=1):
             result = handlers[kind](panel, **options)
+        if kind in {"stability-samples", "stability-analysis"}:
+            result = {
+                "stability_lab": True, "reproducibility": result.pop("reproducibility"),
+                "data": result,
+            }
         calibration_details = None
         if kind in CALIBRATION_KINDS:
             result, calibration_details = result
@@ -168,7 +178,7 @@ class AnalyticsJobs:
         self.lock = RLock()
 
     def _timeout(self, job: _Job) -> float:
-        if job.kind == "adaptive-momentum":
+        if job.kind in {"adaptive-momentum", "stability-samples", "stability-analysis"}:
             return max(self.timeout, 1800)
         return (
             max(self.timeout, 600)
@@ -371,7 +381,11 @@ class AnalyticsJobs:
                 return self.submit(
                     panel,
                     "pairwise-momentum-random",
-                    {**options, "_historical": job.result["best"]},
+                    {
+                        **options,
+                        "_historical": job.result["best"],
+                        "_historical_fixed": job.result["fixed_timing_premiums"],
+                    },
                 )
             temporal = self.jobs.get(temporal_job_id)
             if temporal is None or temporal.kind != "pairwise-momentum-temporal":
@@ -394,6 +408,7 @@ class AnalyticsJobs:
                         "interval_index": interval_index,
                     },
                     "_temporal": {"start": row["start"], "end": row["end"], "lookback": lookback},
+                    "_historical_fixed": {"interval": row["median_timing_premium"]},
                     "_historical": {
                         "interval": {
                             **row["best"],

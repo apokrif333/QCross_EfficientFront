@@ -607,7 +607,35 @@ returns_matrix = wide.set_index("date").to_numpy(dtype=float)  # gaps are NaN
 
 Series and observations support bounded `limit`/`offset`; observations are ordered
 chronologically. API return values are decimal **strings**, preserving precision.
-No ingestion endpoint is exposed.
+
+### Automatic monthly refresh
+
+Run `python -m alembic upgrade head` and restart the backend to enable automatic
+refresh. The backend checks each existing LazyPortfolioETF instrument and
+denomination for an earlier first month. After a successful check, the next
+request solely to check that boundary is due in 24 hours, regardless of the day
+of the month. Starting on the fifth calendar day in `America/New_York`, the
+backend also checks the previous month. One published series response serves
+both checks whenever the latest month is missing. The backend inserts validated
+consecutive months at either end and leaves existing observations untouched.
+Catalog-only denominations still use the initial import workflow.
+
+Checks are triggered at backend startup, when opening the site or another
+analytics tab, and before analyses. The site opens while downloads run in the
+background. Analytical requests wait for the shared refresh before loading their
+data. SQLite workers share a lock beside the database. PostgreSQL workers share
+a database advisory lock. The dashboard shows progress, missing pairs and the
+last successful checks. It lists the old and new start dates and the number of
+months added in the most recent batch that extended history. The status API is
+`GET /api/v1/returns-refresh`, and
+`POST /api/v1/returns-refresh` starts or joins a background check.
+
+When publication is incomplete or a request fails, another trigger can retry
+after `RETURNS_REFRESH_RETRY_SECONDS` (900 seconds by default). Set
+`RETURNS_REFRESH_ENABLED=false` to disable automatic checks. Saved results remain
+reproducible, and saved Bootstrap indices can be reused while their source panel
+is unchanged. Rebalancing Stability samples record the history version used to
+generate them.
 
 ### Returns architecture and tests
 

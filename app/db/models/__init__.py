@@ -1,5 +1,6 @@
 from app.db.models.ingestion_state import IngestionState
 from app.db.models.instrument import Instrument
+from app.db.models.monthly_refresh import MonthlyRefreshState
 from app.db.models.reference import (  # noqa: F401
     ReferenceObservation,
     ReferenceRevision,
@@ -11,6 +12,7 @@ __all__ = [
     "IngestionState",
     "Instrument",
     "MonthlyReturn",
+    "MonthlyRefreshState",
     "ReturnImport",
     "ReturnRevision",
     "ReturnSeries",

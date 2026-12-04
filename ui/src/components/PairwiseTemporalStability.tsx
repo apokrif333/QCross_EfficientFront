@@ -14,6 +14,7 @@ import {
 } from "../lib/pairwiseMomentum";
 import Plot from "./Plot";
 import RandomMarketResults from "./PairwiseRandomMarketResults";
+import { useTableSort } from "./useTableSort";
 
 const DEFAULT: TemporalSettings = {
   horizon_years: 10,
@@ -25,6 +26,30 @@ function TemporalFigures({ result }: { result: TemporalMomentumResult }) {
   const { intervals, lookback } = result;
   const labels = intervals.map(range);
   const selected = lookback - 1;
+  const table = useTableSort(
+    intervals,
+    (
+      row,
+      key:
+        | "start"
+        | "lookback"
+        | "max"
+        | "coverage"
+        | "positive"
+        | "median"
+        | "delta",
+    ) =>
+      ({
+        start: row.start,
+        lookback: row.best.lookback,
+        max: row.best.plateau_share,
+        coverage: row.plateau_share[selected],
+        positive: row.selected_positive_share,
+        median: row.median_timing_premium[selected],
+        delta: row.selected_median_net_cagr_delta,
+      })[key],
+    { column: "start", direction: "ascending" },
+  );
   const coverage = intervals.map((row) => row.plateau_share);
   const medians = intervals.map((row) =>
     row.median_timing_premium.map((value) => value * 100),
@@ -214,17 +239,24 @@ function TemporalFigures({ result }: { result: TemporalMomentumResult }) {
         <table aria-label="Устойчивость по историческим интервалам">
           <thead>
             <tr>
-              <th>Исторический интервал</th>
-              <th>Лучший MOM, мес.</th>
-              <th>Макс. покрытие плато</th>
-              <th>Покрытие MOM {lookback}</th>
-              <th>Положительная Timing Premium</th>
-              <th>Медианная Timing Premium</th>
-              <th>Медианная Δ CAGR Net к статическому эталону</th>
+              {table.header("start", "Исторический интервал", {
+                firstDirection: "ascending",
+              })}
+              {table.header("lookback", "Лучший MOM, мес.", {
+                firstDirection: "ascending",
+              })}
+              {table.header("max", "Макс. покрытие плато")}
+              {table.header("coverage", `Покрытие MOM ${lookback}`)}
+              {table.header("positive", "Положительная Timing Premium")}
+              {table.header("median", "Медианная Timing Premium")}
+              {table.header(
+                "delta",
+                "Медианная Δ CAGR Net к статическому эталону",
+              )}
             </tr>
           </thead>
           <tbody>
-            {intervals.map((row) => (
+            {table.rows.map((row) => (
               <tr key={row.start}>
                 <th scope="row">{range(row)}</th>
                 <td>{row.best.lookback}</td>
@@ -327,7 +359,7 @@ export default function PairwiseTemporalStability({
   };
   return (
     <section className="subsection">
-      <h3>Устойчивость во времени</h3>
+      <h3 className="settings-subheading">Устойчивость во времени</h3>
       {!historical && (
         <p className="hint">
           Сначала рассчитайте устойчивость парного Momentum.

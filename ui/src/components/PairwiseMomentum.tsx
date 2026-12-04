@@ -8,6 +8,7 @@ import {
   lookbacks,
   range,
   type MomentumRequest,
+  type MomentumPoint,
   type MomentumResult,
   type MomentumScope,
   type RandomMarketResult,
@@ -15,6 +16,24 @@ import {
 import Plot from "./Plot";
 import RandomMarketResults from "./PairwiseRandomMarketResults";
 import PairwiseTemporalStability from "./PairwiseTemporalStability";
+import { useTableSort } from "./useTableSort";
+import TableGroups from "./TableGroups";
+
+const PAIR_COLUMNS = [
+  ["timing_premium", "Timing Premium"],
+  ["plateau", "Плато"],
+  ["net_cagr", "CAGR Net"],
+  ["net_volatility", "Волатильность"],
+  ["net_drawdown", "Просадка"],
+  ["net_sharpe", "Sharpe"],
+  ["net_sortino", "Sortino"],
+  ["calmar", "Calmar"],
+  ["turnover", "Оборот в год"],
+  ["annualized_commissions", "Комиссии в год"],
+  ["annualized_capital_gains_tax", "Налог в год"],
+  ["time_left", "Время в первом"],
+  ["time_right", "Время во втором"],
+] as const;
 
 function MomentumFigures({
   scope,
@@ -185,6 +204,19 @@ export default function PairwiseMomentum({
   ) => setSettings((s) => ({ ...s, [key]: value }));
   const result = historical?.result;
   const scope = result?.scopes[scopeIndex];
+  const pairTable = useTableSort(
+    scope?.rows ?? [],
+    ({ left, right, points }, key: "pair" | keyof MomentumPoint) => {
+      if (key === "pair") return `${left} / ${right}`;
+      const value = points[lookback - 1]?.[key];
+      return typeof value === "boolean" ? Number(value) : value;
+    },
+  );
+  const summaryTable = useTableSort(
+    result?.summary ?? [],
+    (row, key: keyof MomentumResult["summary"][number]) => row[key],
+    { column: "lookback", direction: "ascending" },
+  );
   const submit = async (kind: "history" | "random") => {
     if (kind === "random" && (!historical || stale)) return;
     const abort = new AbortController();
@@ -228,8 +260,8 @@ export default function PairwiseMomentum({
   };
 
   return (
-    <section className="card">
-      <h2>Устойчивость парного Momentum</h2>
+    <section className="card settings-panel">
+      <h2 className="settings-panel-title">Устойчивость парного Momentum</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -260,6 +292,7 @@ export default function PairwiseMomentum({
             </label>
             <button
               type="button"
+              className="secondary"
               disabled={!candidate || settings.instrument_ids.length >= 15}
               onClick={() => {
                 set("instrument_ids", [
@@ -272,7 +305,7 @@ export default function PairwiseMomentum({
               Добавить
             </button>
           </div>
-          <div className="rolling-controls" aria-label="Выбранные инструменты">
+          <div className="settings-chips" aria-label="Выбранные инструменты">
             {settings.instrument_ids.map((id) => {
               const asset = byId.get(id);
               const ticker = asset?.ticker ?? String(id);
@@ -495,28 +528,16 @@ export default function PairwiseMomentum({
               <table aria-label="Метрики парного Momentum">
                 <thead>
                   <tr>
-                    {[
-                      "Пара",
-                      "Timing Premium",
-                      "Плато",
-                      "CAGR Net",
-                      "Волатильность",
-                      "Просадка",
-                      "Sharpe",
-                      "Sortino",
-                      "Calmar",
-                      "Оборот в год",
-                      "Комиссии в год",
-                      "Налог в год",
-                      "Время в первом",
-                      "Время во втором",
-                    ].map((h) => (
-                      <th key={h}>{h}</th>
-                    ))}
+                    {pairTable.header("pair", "Пара", {
+                      firstDirection: "ascending",
+                    })}
+                    {PAIR_COLUMNS.map(([key, label]) =>
+                      pairTable.header(key, label),
+                    )}
                   </tr>
                 </thead>
                 <tbody>
-                  {scope.rows.map(
+                  {pairTable.rows.map(
                     ({ left, right, left_id, right_id, points }) => {
                       const item = points[lookback - 1];
                       return (
@@ -545,32 +566,52 @@ export default function PairwiseMomentum({
               </table>
             </div>
           </div>
-          <div className="subsection">
+          <section className="subsection" aria-label="Сводка по MOM">
             <h3>Сводка по MOM</h3>
-            <div className="table-scroll">
-              <table aria-label="Сводка по MOM">
-                <thead>
-                  <tr>
-                    <th>MOM, мес.</th>
-                    <th>Доля пар в плато</th>
-                    <th>Доля пара × интервал</th>
-                    <th>Медианная Timing Premium</th>
-                    <th>Медианная CAGR Net</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.summary.map((row) => (
-                    <tr key={row.lookback}>
-                      <th scope="row">{row.lookback}</th>
-                      <td>{percent(row.full_plateau_share)}</td>
-                      <td>{percent(row.interval_plateau_share)}</td>
-                      <td>{fmtPoints(row.median_timing_premium)}</td>
-                      <td>{percent(row.median_net_cagr)}</td>
+            <TableGroups
+              rows={summaryTable.rows}
+              label="Сводка по MOM"
+              minWidth={420}
+            >
+              {(rows, label) => (
+                <table aria-label={label}>
+                  <thead>
+                    <tr>
+                      {summaryTable.header("lookback", "MOM, мес.", {
+                        firstDirection: "ascending",
+                      })}
+                      {summaryTable.header(
+                        "full_plateau_share",
+                        "Доля пар в плато",
+                      )}
+                      {summaryTable.header(
+                        "interval_plateau_share",
+                        "Доля пара × интервал",
+                      )}
+                      {summaryTable.header(
+                        "median_timing_premium",
+                        "Медианная Timing Premium",
+                      )}
+                      {summaryTable.header(
+                        "median_net_cagr",
+                        "Медианная CAGR Net",
+                      )}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr key={row.lookback}>
+                        <th scope="row">{row.lookback}</th>
+                        <td>{percent(row.full_plateau_share)}</td>
+                        <td>{percent(row.interval_plateau_share)}</td>
+                        <td>{fmtPoints(row.median_timing_premium)}</td>
+                        <td>{percent(row.median_net_cagr)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </TableGroups>
             <p className="hint">
               Медианы рассчитаны по парам на полной истории. Пары без плато
               входят в знаменатель. Эталон Timing Premium использует
@@ -582,7 +623,7 @@ export default function PairwiseMomentum({
                 заданной длины.
               </p>
             )}
-          </div>
+          </section>
           <div className="subsection">
             <h3>Random Market Test</h3>
             <button

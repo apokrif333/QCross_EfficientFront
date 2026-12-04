@@ -1,5 +1,6 @@
 import type { Instrument, Portfolio } from "../types";
 import { annualCostKeys, costLabels } from "../lib/tradingCosts";
+import { useTableSort } from "./useTableSort";
 import {
   displayedVolatility,
   number,
@@ -8,7 +9,7 @@ import {
   visibleWeights,
 } from "../lib/display";
 export default function PortfolioTable({
-  rows,
+  rows: portfolios,
   instruments,
   onSelect,
   historicalSharpeOnly = false,
@@ -23,31 +24,64 @@ export default function PortfolioTable({
   const visibleCosts = annualCostKeys.filter(
     (key) =>
       showAnnualCosts &&
-      rows.some(
+      portfolios.some(
         ({ portfolio }) => portfolio.metrics?.trading_costs?.[key] != null,
       ),
+  );
+  const { rows, header } = useTableSort(
+    portfolios,
+    (
+      { label, portfolio },
+      key:
+        | "label"
+        | "expected_return"
+        | "volatility"
+        | "sharpe_ratio"
+        | "historical_sharpe_ratio"
+        | "historical_cagr"
+        | "historical_max_drawdown"
+        | (typeof annualCostKeys)[number],
+    ) => {
+      switch (key) {
+        case "label":
+          return label;
+        case "volatility":
+          return displayedVolatility(portfolio.metrics);
+        case "expected_return":
+        case "sharpe_ratio":
+        case "historical_sharpe_ratio":
+        case "historical_cagr":
+        case "historical_max_drawdown":
+          return portfolio.metrics?.[key];
+        default:
+          return portfolio.metrics?.trading_costs?.[key];
+      }
+    },
   );
   return (
     <div className="table-scroll">
       <table>
         <thead>
           <tr>
-            <th>Портфель</th>
-            <th>
-              {rows.some(
+            {header("label", "Портфель", { firstDirection: "ascending" })}
+            {header(
+              "expected_return",
+              portfolios.some(
                 ({ portfolio }) => portfolio.status === "historical_path",
               )
                 ? "Годовая доходность (арифм.)"
-                : "Ожидаемая (арифм.)"}
-            </th>
-            <th>Волатильность</th>
-            {!historicalSharpeOnly && <th>Estimated Sharpe</th>}
-            <th>{historicalSharpeOnly ? "Sharpe" : "Historical Sharpe"}</th>
-            <th>Историческая CAGR</th>
-            <th>Просадка</th>
-            {visibleCosts.map((key) => (
-              <th key={key}>{costLabels[key]} Net</th>
-            ))}
+                : "Ожидаемая (арифм.)",
+            )}
+            {header("volatility", "Волатильность")}
+            {!historicalSharpeOnly &&
+              header("sharpe_ratio", "Estimated Sharpe")}
+            {header(
+              "historical_sharpe_ratio",
+              historicalSharpeOnly ? "Sharpe" : "Historical Sharpe",
+            )}
+            {header("historical_cagr", "Историческая CAGR")}
+            {header("historical_max_drawdown", "Просадка")}
+            {visibleCosts.map((key) => header(key, `${costLabels[key]} Net`))}
             <th>Веса</th>
           </tr>
         </thead>

@@ -118,15 +118,73 @@ def test_random_market_permutes_whole_rows_and_reselects_lookback(monkeypatch):
         return premium, []
 
     monkeypatch.setattr(momentum, "_evaluate", evaluate)
-    baseline = {"full": {"lookback": 8, "plateau_share": 0.7, "median_timing_premium": 0.019}}
-    a = momentum.analyze_random_market(panel, **OPTIONS, _historical=baseline)
-    b = momentum.analyze_random_market(panel, **OPTIONS, _historical=baseline)
+    baseline = {"full": {"lookback": 8, "plateau_share": 1, "median_timing_premium": 0.019}}
+    fixed = np.full(36, -0.01)
+    fixed[7] = 0.01
+    options = {**OPTIONS, "_historical": baseline, "_historical_fixed": {"full": fixed}}
+    a = momentum.analyze_random_market(panel, **options)
+    b = momentum.analyze_random_market(panel, **options)
     assert a == b
     assert len(draws) == 1000 and draws[:500] == draws[500:]
     comparison = a["comparisons"]["full"]
     assert comparison["median_timing_premium"]["median"] == 0.02
     assert comparison["median_timing_premium"]["percentile"] == 0
     assert comparison["plateau_share"]["mean"] == 1
+    assert comparison["plateau_share"]["p_value"] == 1
+    assert comparison["plateau_share"]["percentile"] == 1
+    fixed_rows = a["fixed_lookbacks"]["full"]
+    assert [row["lookback"] for row in fixed_rows] == list(range(1, 37))
+    assert fixed_rows[7]["samples"] == [0.01] * 500
+    assert fixed_rows[7]["p_value"] == 1
+    assert fixed_rows[7]["plateau_share"] == 0
+    assert fixed_rows[20]["plateau_share"] == 1
+    assert fixed_rows[20]["p_value"] == 1
+
+
+def test_random_market_uses_pair_medians_for_each_permutation(monkeypatch, panel):
+    pair_panel = momentum.MomentumPanel(
+        panel.values, panel.returns.index, ((1, "A"), (2, "B"), (3, "C")), "three-pairs"
+    )
+    iterations = iter(
+        [
+            ([0.10, 0.01, 0.02], [0.04, 0.03, -0.05]),
+            ([0.05, 0.03, -0.01], [-0.03, -0.01, 0.02]),
+        ]
+    )
+
+    def evaluate(_values, pairs, scopes):
+        assert len(pairs) == 3
+        premium = np.full((len(scopes), 36, 3), -0.10)
+        premium[:, :2] = next(iterations)
+        return premium, []
+
+    monkeypatch.setattr(momentum, "_evaluate", evaluate)
+    monkeypatch.setattr(momentum, "RANDOM_GENERATIONS", 2)
+    result = momentum.analyze_random_market(
+        pair_panel,
+        **OPTIONS,
+        _historical={"full": {"lookback": 1, "plateau_share": 1, "median_timing_premium": 0.02}},
+        _historical_fixed={"full": [0.02, 0.03, *([0] * 34)]},
+    )
+    first, second, *_ = result["fixed_lookbacks"]["full"]
+    assert first["samples"] == [0.02, 0.03]
+    assert first["plateau_share"] == 0.5
+    assert first["mean"] == pytest.approx(0.025)
+    assert first["median"] == pytest.approx(0.025)
+    assert first["sd"] == pytest.approx(0.005)
+    assert first["percentile"] == 0.5
+    assert first["p_value"] == 1
+    assert second["samples"] == [0.03, -0.01]
+    assert second["positive_share"] == 0.5
+    assert second["p_value"] == pytest.approx(2 / 3)
+
+
+def test_permutation_p_value_counts_all_equal_draws_in_upper_tail():
+    samples = np.array([0.01, 0.02, 0.02, 0.03])
+    summary = momentum._null_distribution(samples, 0.02)
+    assert summary["p_value"] == 0.8
+    assert summary["percentile"] == 0.75
+    assert momentum._null_distribution(np.zeros(500), 0.01)["p_value"] == 1 / 501
 
 
 def test_temporal_windows_use_a_common_full_sample_and_match_after_cost_cagr():
@@ -217,13 +275,18 @@ def test_interval_null_only_permutes_its_rows_and_keeps_timing_mom_fixed(monkeyp
 
     monkeypatch.setattr(momentum, "_evaluate", evaluate)
     result = momentum.analyze_random_market(
-        panel, **OPTIONS, _historical=baseline, _temporal=interval
+        panel,
+        **OPTIONS,
+        _historical=baseline,
+        _temporal=interval,
+        _historical_fixed={"interval": [0] * 9 + [-0.002] + [0] * 26},
     )
     assert result["temporal"] == interval
     control = result["comparisons"]["interval"]
     assert control["lookback"] == 20
     assert control["plateau_share"]["samples"] == [1] * 500
     assert control["median_timing_premium"]["samples"] == [-0.01] * 500
+    assert result["fixed_lookbacks"]["interval"][9]["samples"] == [-0.01] * 500
 
 
 def test_jobs_share_panel_and_use_available_history_before_selected_period(
@@ -259,6 +322,17 @@ def test_jobs_share_panel_and_use_available_history_before_selected_period(
         assert control["sample_sha256"] == history["sample_sha256"]
         assert control["generations"] == 500
         assert set(control["comparisons"]) == {"full", "intervals"}
+        assert set(control["fixed_lookbacks"]) == {"full", "intervals"}
+        for key, rows in control["fixed_lookbacks"].items():
+            assert [row["lookback"] for row in rows] == list(range(1, 37))
+            assert all(len(row["samples"]) == 500 for row in rows)
+            assert [row["historical"] for row in rows] == history["fixed_timing_premiums"][key]
+        pooled = [
+            pair["points"][12]["timing_premium"]
+            for scope in history["scopes"][1:]
+            for pair in scope["rows"]
+        ]
+        assert control["fixed_lookbacks"]["intervals"][12]["historical"] == np.median(pooled)
 
         def run(route, body):
             response = client.post(f"/api/v1/analytics/{route}", json=body)
@@ -297,6 +371,10 @@ def test_jobs_share_panel_and_use_available_history_before_selected_period(
         assert metrics["plateau_share"]["historical"] == selected["best"]["plateau_share"]
         assert (
             metrics["median_timing_premium"]["historical"] == selected["median_timing_premium"][12]
+        )
+        assert (
+            null["fixed_lookbacks"]["interval"][12]["samples"]
+            == (metrics["median_timing_premium"]["samples"])
         )
         bad = client.post(
             "/api/v1/analytics/pairwise-momentum-random",

@@ -166,7 +166,7 @@ export default function BootstrapValidationTable({
         }
       >
         {label}{" "}
-        <span aria-hidden="true">
+        <span className="table-sort-indicator" aria-hidden="true">
           {sort.key === key ? (sort.direction === "asc" ? "↑" : "↓") : "↕"}
         </span>
       </button>

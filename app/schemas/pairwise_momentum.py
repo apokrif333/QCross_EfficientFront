@@ -94,6 +94,7 @@ class PairwiseMomentumResult(BaseModel):
     scopes: list[MomentumScope]
     summary: list[dict[str, int | float | None]]
     best: dict[str, BestMomentum]
+    fixed_timing_premiums: dict[str, list[float]]
     reproducibility: dict[str, Any]
 
 
@@ -104,6 +105,7 @@ class NullDistribution(BaseModel):
     p5: float
     p95: float
     percentile: float
+    p_value: float = Field(ge=0, le=1)
     samples: list[float]
 
 
@@ -111,6 +113,13 @@ class RandomMarketComparison(BaseModel):
     lookback: int
     plateau_share: NullDistribution
     median_timing_premium: NullDistribution
+
+
+class RandomMarketFixedLookback(NullDistribution):
+    lookback: int = Field(ge=1, le=36)
+    sd: float = Field(ge=0)
+    positive_share: float = Field(ge=0, le=1)
+    plateau_share: float = Field(ge=0, le=1)
 
 
 class TemporalRandomInterval(BaseModel):
@@ -125,5 +134,6 @@ class RandomMarketResult(BaseModel):
     generations: int
     seed: int
     comparisons: dict[str, RandomMarketComparison]
+    fixed_lookbacks: dict[str, list[RandomMarketFixedLookback]]
     temporal: TemporalRandomInterval | None = None
     reproducibility: dict[str, Any]

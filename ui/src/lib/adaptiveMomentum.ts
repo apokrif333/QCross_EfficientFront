@@ -61,6 +61,11 @@ export interface AdaptiveResult {
   best_fixed: number;
   best_fixed_feasible: boolean;
   static_exposure: number | null;
+  optimized_static?: {
+    risk_exposure: number;
+    train: { cagr: number; drawdown: number };
+    validation: { cagr: number; drawdown: number };
+  } | null;
   test_paths: number;
   test: Record<
     string,
@@ -102,6 +107,55 @@ export interface ExampleResult {
   baseline_month?: string;
   market_type?: string;
   held_out?: boolean;
+  temporal?: Record<AdaptiveTemporalHorizon, AdaptiveTemporalResult>;
+}
+
+export interface RealResult extends ExampleResult {
+  analysis_job_id: string;
+  parameters: Pick<
+    AdaptiveResult,
+    "best_fixed" | "static_exposure" | "settings"
+  > & {
+    formula: NonNullable<AdaptiveResult["formula"]>;
+    optimized_static_exposure: number | null;
+  };
+}
+
+export type AdaptiveTemporalHorizon = "5" | "10" | "20";
+export type AdaptiveWindowMode = "rolling" | "disjoint";
+export type AdaptiveWindowMetric =
+  "cagr" | "volatility" | "drawdown" | "sharpe" | "risk_exposure";
+export type AdaptiveAdvantageMetric =
+  "cagr_delta" | "sharpe_delta" | "volatility_reduction" | "drawdown_reduction";
+
+export interface AdaptiveTemporalResult {
+  windows: {
+    start: string;
+    end: string;
+    strategies: Record<string, Record<AdaptiveWindowMetric, number | null>>;
+    advantages: Record<string, Record<AdaptiveAdvantageMetric, number | null>>;
+  }[];
+  summaries: Record<
+    AdaptiveWindowMode,
+    Record<
+      string,
+      Record<
+        AdaptiveAdvantageMetric,
+        Distribution & { count: number; win_share: number | null }
+      >
+    >
+  >;
+}
+
+export function adaptiveStrategyName(key: string) {
+  return (
+    {
+      buy_hold: "Buy & Hold",
+      adaptive: "Adaptive MOM",
+      static: "Статический эталон",
+      optimized_static: "Optimized Static",
+    }[key] ?? `MOM ${key.slice(4)}`
+  );
 }
 
 export interface AdaptiveJob<T> {

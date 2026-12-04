@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 test("Benchmark switches on an existing Frontier and survives snapshot export", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const manifest = JSON.parse(
     await readFile("public/demo/manifest.json", "utf8"),
   );
@@ -75,22 +76,37 @@ test("Benchmark switches on an existing Frontier and survives snapshot export", 
     exact: true,
   });
   await expect(selector).toHaveValue("");
-  const annual = page.getByRole("table", {
+  const annual = page.getByRole("region", {
     name: "Доходность по календарным годам",
   });
-  await expect(annual.getByRole("columnheader")).toHaveCount(2);
+  const groups = annual.getByRole("table");
+  await expect(groups).toHaveCount(3);
+  await expect(annual.getByRole("columnheader")).toHaveCount(6);
   await selector.selectOption(String(a.id));
   await expect(
     annual.getByRole("columnheader", {
       name: `Доходность Benchmark · ${a.ticker}`,
     }),
-  ).toBeVisible();
+  ).toHaveCount(3);
   await selector.selectOption(String(b.id));
   await expect(
     annual.getByRole("columnheader", {
       name: `Доходность Benchmark · ${b.ticker}`,
     }),
-  ).toBeVisible();
+  ).toHaveCount(3);
+  const years = [
+    ...new Set<string>(
+      result.portfolio_controls.months.map((month: string) =>
+        month.slice(0, 4),
+      ),
+    ),
+  ].reverse();
+  const renderedYears = () => annual.getByRole("rowheader").allTextContents();
+  expect((await renderedYears()).map((label) => label.slice(0, 4))).toEqual(
+    years,
+  );
+  const desktopHeight = (await annual.boundingBox())!.height;
+  expect(desktopHeight).toBeLessThan(430);
   await expect(
     page
       .getByRole("img", { name: /^Капитал:/ })
@@ -107,6 +123,61 @@ test("Benchmark switches on an existing Frontier and survives snapshot export", 
     annual.getByRole("columnheader", {
       name: `Доходность Benchmark · ${b.ticker}`,
     }),
-  ).toBeVisible();
+  ).toHaveCount(3);
   expect(calls).toBe(2);
+
+  const columnValues = (column: number) =>
+    annual
+      .locator("tbody tr")
+      .evaluateAll(
+        (rows, index) =>
+          rows.map((row) => row.children[index].textContent?.trim() ?? ""),
+        column,
+      );
+  const assertSort = async (
+    label: string,
+    column: number,
+    ascending: boolean,
+  ) => {
+    await annual
+      .getByRole("button", { name: label, exact: true })
+      .last()
+      .click();
+    const values = await columnValues(column);
+    const available = values.filter((value) => value !== "—").map(parseFloat);
+    expect(available.length).toBeGreaterThan(1);
+    expect(available).toEqual(
+      [...available].sort((a, b) => (ascending ? a - b : b - a)),
+    );
+    expect(values.slice(available.length)).toEqual(
+      Array(values.length - available.length).fill("—"),
+    );
+    await expect(
+      annual.locator(
+        `th[aria-sort="${ascending ? "ascending" : "descending"}"]`,
+      ),
+    ).toHaveCount(3);
+  };
+  await assertSort("Доходность управляемого портфеля", 2, false);
+  await assertSort("Доходность управляемого портфеля", 2, true);
+  await assertSort(`Доходность Benchmark · ${b.ticker}`, 1, false);
+  await assertSort("Портфель − Benchmark, п. п.", 3, false);
+  await assertSort("Год", 0, false);
+  await expect(
+    groups.first().getByRole("columnheader", { name: "Год" }),
+  ).toHaveCSS("background-color", "rgb(36, 73, 84)");
+
+  await page.setViewportSize({ width: 1080, height: 900 });
+  await expect(groups).toHaveCount(2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(groups).toHaveCount(1);
+  expect((await renderedYears()).map((label) => label.slice(0, 4))).toEqual(
+    years,
+  );
+  const mobileGroup = groups.first().locator("..");
+  expect(
+    await mobileGroup.evaluate((element) => element.scrollWidth),
+  ).toBeLessThanOrEqual(
+    await mobileGroup.evaluate((element) => element.clientWidth),
+  );
 });

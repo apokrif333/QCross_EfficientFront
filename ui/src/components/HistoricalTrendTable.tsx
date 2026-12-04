@@ -1,6 +1,8 @@
 import { number, percent } from "../lib/display";
 import { trendHeatmap } from "../lib/statistics";
 import type { TrendSensitivityPoint } from "../types";
+import { useTableSort } from "./useTableSort";
+import TableGroups from "./TableGroups";
 
 const COLUMNS = [
   { key: "annualized_cagr", label: "CAGR", format: percent },
@@ -28,8 +30,11 @@ export default function HistoricalTrendTable({
   points: TrendSensitivityPoint[];
   side: "gross" | "net";
 }) {
-  const rows = [...points].sort(
-    (a, b) => a.lookback_months - b.lookback_months,
+  const { rows, header } = useTableSort(
+    points,
+    (point, key: "lookback_months" | (typeof COLUMNS)[number]["key"]) =>
+      key === "lookback_months" ? point[key] : point[side][key],
+    { column: "lookback_months", direction: "ascending" },
   );
   const columns = COLUMNS.map((column) => ({
     ...column,
@@ -39,36 +44,39 @@ export default function HistoricalTrendTable({
     ),
   }));
   return (
-    <div className="table-scroll trend-table-scroll">
-      <table
-        className="trend-table"
-        aria-label="Показатели по периодам SMA/Momentum"
-      >
-        <thead>
-          <tr>
-            <th scope="col" aria-sort="ascending">
-              Период
-            </th>
-            {columns.map(({ key, label }) => (
-              <th key={key} scope="col">
-                {label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((point, i) => (
-            <tr key={point.lookback_months}>
-              <th scope="row">{point.lookback_months} мес.</th>
-              {columns.map(({ key, format, colors }) => (
-                <td key={key} style={{ backgroundColor: colors[i] }}>
-                  {format(point[side][key])}
-                </td>
-              ))}
+    <TableGroups
+      rows={rows}
+      label="Показатели по периодам SMA/Momentum"
+      minWidth={396}
+      groupClassName="trend-table-scroll"
+    >
+      {(rows, label, firstRow) => (
+        <table className="trend-table" aria-label={label}>
+          <thead>
+            <tr>
+              {header("lookback_months", "Период", {
+                firstDirection: "ascending",
+              })}
+              {columns.map(({ key, label }) => header(key, label))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((point, i) => (
+              <tr key={point.lookback_months}>
+                <th scope="row">{point.lookback_months} мес.</th>
+                {columns.map(({ key, format, colors }) => (
+                  <td
+                    key={key}
+                    style={{ backgroundColor: colors[firstRow + i] }}
+                  >
+                    {format(point[side][key])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </TableGroups>
   );
 }

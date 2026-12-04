@@ -111,6 +111,13 @@ def test_vti_complete_precision_and_provenance(vti):
     assert flags[date(2002, 1, 31)] == "reported_etf_era"
 
 
+def test_vti_accepts_history_starting_before_pilot_baseline():
+    extended = synthetic(symbol="VTI", start=date(1792, 12, 31))
+    assert validate_returns(extended).passed
+    truncated = synthetic(symbol="VTI", start=date(1793, 2, 28))
+    assert not validate_returns(truncated).passed
+
+
 def test_missing_methodology_is_unknown(returns_html):
     html = returns_html[: returns_html.index("<p>")] + "</body></html>"
     data = parse_returns(

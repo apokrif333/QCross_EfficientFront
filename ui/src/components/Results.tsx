@@ -30,6 +30,7 @@ import {
 } from "../lib/display";
 import Plot from "./Plot";
 import PortfolioTable from "./PortfolioTable";
+import { useTableSort } from "./useTableSort";
 import PortfolioPathCharts from "./PortfolioPathCharts";
 import PairedComparisonView from "./PairedComparisonView";
 import PairedDifferenceHistogram from "./PairedDifferenceHistogram";
@@ -44,6 +45,44 @@ const AXES = {
     tickformat: ".1%",
   },
 };
+function AssetWeightStatistics<Column extends string>({
+  assets,
+  instruments,
+  columns,
+  value,
+}: {
+  assets: string[];
+  instruments: Instrument[];
+  columns: readonly (readonly [Column, string])[];
+  value: (asset: string, column: Column) => number | null | undefined;
+}) {
+  const table = useTableSort(assets, (asset, key: Column | "asset") =>
+    key === "asset" ? ticker(asset, instruments) : value(asset, key as Column),
+  );
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            {table.header("asset", "Актив", { firstDirection: "ascending" })}
+            {columns.map(([key, label]) => table.header(key, label))}
+          </tr>
+        </thead>
+        <tbody>
+          {table.rows.map((asset) => (
+            <tr key={asset}>
+              <th scope="row">{ticker(asset, instruments)}</th>
+              {columns.map(([key]) => (
+                <td key={key}>{percent(value(asset, key))}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function hover(p: Portfolio, label: string, instruments: Instrument[]) {
   const m = p.metrics;
   const digits = p.status === "historical_path" ? 3 : 2;
@@ -894,36 +933,20 @@ export function CVView({
               </b>
             </span>
           </div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Актив</th>
-                  <th>SD</th>
-                  <th>Min</th>
-                  <th>Max</th>
-                  <th>На нижней границе</th>
-                  <th>На верхней</th>
-                </tr>
-              </thead>
-              <tbody>
-                {r.assets.map((a) => (
-                  <tr key={a}>
-                    <td>{ticker(a, instruments)}</td>
-                    {[
-                      r.stability!.standard_deviation,
-                      r.stability!.minimum,
-                      r.stability!.maximum,
-                      r.stability!.lower_bound_frequency,
-                      r.stability!.upper_bound_frequency,
-                    ].map((v, i) => (
-                      <td key={i}>{percent(v[a])}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <AssetWeightStatistics
+            assets={r.assets}
+            instruments={instruments}
+            columns={
+              [
+                ["standard_deviation", "SD"],
+                ["minimum", "Min"],
+                ["maximum", "Max"],
+                ["lower_bound_frequency", "На нижней границе"],
+                ["upper_bound_frequency", "На верхней"],
+              ] as const
+            }
+            value={(asset, key) => r.stability?.[key][asset]}
+          />
         </>
       )}
       <h3>Сравнение на полной выборке</h3>
@@ -1402,52 +1425,25 @@ export function BootstrapView({
         />
       )}
       {stats && (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Актив</th>
-                {[
-                  "Original",
-                  "Mean",
-                  "Median",
-                  "SD",
-                  "P5",
-                  "P95",
-                  "Min",
-                  "Max",
-                  "Lower hit",
-                  "Upper hit",
-                ].map((k) => (
-                  <th key={k}>{k}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {assets.map((a) => (
-                <tr key={a}>
-                  <td>{ticker(a, instruments)}</td>
-                  {(
-                    [
-                      "original",
-                      "mean",
-                      "median",
-                      "standard_deviation",
-                      "p5",
-                      "p95",
-                      "minimum",
-                      "maximum",
-                      "lower_bound_frequency",
-                      "upper_bound_frequency",
-                    ] as const
-                  ).map((k) => (
-                    <td key={k}>{percent(stats[a][k])}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <AssetWeightStatistics
+          assets={assets}
+          instruments={instruments}
+          columns={
+            [
+              ["original", "Original"],
+              ["mean", "Mean"],
+              ["median", "Median"],
+              ["standard_deviation", "SD"],
+              ["p5", "P5"],
+              ["p95", "P95"],
+              ["minimum", "Min"],
+              ["maximum", "Max"],
+              ["lower_bound_frequency", "Lower hit"],
+              ["upper_bound_frequency", "Upper hit"],
+            ] as const
+          }
+          value={(asset, key) => stats[asset]?.[key]}
+        />
       )}
       {o.stability?.allocation_distance && (
         <div className="metrics">

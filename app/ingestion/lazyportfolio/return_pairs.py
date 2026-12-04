@@ -21,7 +21,12 @@ from app.ingestion.lazyportfolio.backtester import (
     PairNotAvailable,
 )
 from app.ingestion.lazyportfolio.backtester_pilot import run_pilot
-from app.ingestion.lazyportfolio.returns_models import ReturnExtractionError, ReturnValidationError
+from app.ingestion.lazyportfolio.client import FetchError
+from app.ingestion.lazyportfolio.returns_models import (
+    ExtractedReturns,
+    ReturnExtractionError,
+    ReturnValidationError,
+)
 from app.ingestion.lazyportfolio.returns_service import LazyPortfolioReturnsService
 from app.ingestion.lazyportfolio.returns_validation import validate_returns
 from app.ingestion.lazyportfolio.service import refresh_export_return_statuses
@@ -214,6 +219,32 @@ class ReturnPairService:
         ]
         if timestamps:
             self.adapter.last_request = self.individual.last_request = max(timestamps)
+
+    def extract_existing(
+        self, instrument: Instrument, series: ReturnSeries, urls: dict[str, str]
+    ) -> ExtractedReturns:
+        """Reuse the validated provider routes for an already stored denomination."""
+        methods = self._method_order(instrument, series.currency, series, urls)
+        for method in methods:
+            self._coordinate_requests()
+            try:
+                if method == "individual_page":
+                    return self.individual.extract_native(
+                        instrument, urls[instrument.source_symbol]
+                    )
+                return self.adapter.extract(
+                    instrument.source_symbol,
+                    series.currency,
+                    save_raw=self.settings.returns_save_raw_snapshots,
+                )
+            except FetchError as error:
+                # Only a missing detail page warrants switching routes after an HTTP error.
+                if method == methods[-1] or not str(error).startswith("HTTP 404 "):
+                    raise
+            except ReturnExtractionError:
+                if method == methods[-1]:
+                    raise
+        raise AssertionError("An existing pair must have an extraction method")
 
     def coverage(self, offered: dict | None = None) -> dict:
         if offered is None:

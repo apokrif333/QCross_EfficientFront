@@ -7,6 +7,7 @@ import type {
 } from "../types";
 import { number, percent } from "../lib/display";
 import Plot from "./Plot";
+import { useTableSort } from "./useTableSort";
 
 const strategyNames: Record<ControlStrategy, string> = {
   passive: "Пассивный",
@@ -38,6 +39,7 @@ const statisticLabels = {
 const statistics = Object.keys(
   statisticLabels,
 ) as (keyof typeof statisticLabels)[];
+type Statistic = (typeof statistics)[number];
 const frequency = (wins: number, count: number) =>
   count > 0 ? `${wins}/${count} (${percent(wins / count, 1)})` : "—";
 
@@ -60,7 +62,6 @@ export default function CombinedControlsResults({
   const [selectedParameter, setParameter] =
     useState<CombinedParameter>("trend_lookback");
   const [localSide, setLocalSide] = useState<"net" | "gross">("net");
-  if (!comparison && !sensitivity) return null;
   const side = selectedSide ?? localSide;
   const isHistorical = comparison?.requested === 1;
   const columns = isHistorical ? (["median"] as const) : statistics;
@@ -82,6 +83,40 @@ export default function CombinedControlsResults({
         CombinedComparison["comparisons"]["passive"],
       ][])
     : [];
+  const strategyTable = useTableSort(
+    comparison ? (Object.keys(strategyNames) as ControlStrategy[]) : [],
+    (key, column: "strategy" | Statistic) =>
+      column === "strategy"
+        ? strategyNames[key]
+        : comparison?.strategies[key][side][metricKey]?.[column],
+  );
+  const differenceTable = useTableSort(
+    rivals,
+    ([key, rival], column: "strategy" | "wins" | Statistic) => {
+      const difference = rival.differences[metricKey];
+      if (column === "strategy") return strategyNames[key];
+      if (column === "wins")
+        return difference?.count ? difference.wins / difference.count : null;
+      return difference?.[column];
+    },
+  );
+  const jointRiskTable = useTableSort(
+    rivals,
+    (
+      [key, rival],
+      column:
+        | "strategy"
+        | "cagr_preserved_lower_volatility"
+        | "cagr_preserved_lower_drawdown"
+        | "lower_volatility_and_drawdown",
+    ) =>
+      column === "strategy"
+        ? strategyNames[key]
+        : rival.joint_count
+          ? rival[column] / rival.joint_count
+          : null,
+  );
+  if (!comparison && !sensitivity) return null;
 
   return (
     <section
@@ -145,30 +180,31 @@ export default function CombinedControlsResults({
             <table aria-label="Результаты четырёх стратегий">
               <thead>
                 <tr>
-                  <th>Стратегия</th>
-                  {columns.map((stat) => (
-                    <th key={stat}>
-                      {isHistorical ? "Значение" : statisticLabels[stat]}
-                    </th>
-                  ))}
+                  {strategyTable.header("strategy", "Стратегия", {
+                    firstDirection: "ascending",
+                  })}
+                  {columns.map((stat) =>
+                    strategyTable.header(
+                      stat,
+                      isHistorical ? "Значение" : statisticLabels[stat],
+                    ),
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {(Object.keys(strategyNames) as ControlStrategy[]).map(
-                  (key) => (
-                    <tr key={key}>
-                      <th scope="row">{strategyNames[key]}</th>
-                      {columns.map((stat) => (
-                        <td key={stat}>
-                          {format(
-                            metricKey,
-                            comparison.strategies[key][side][metricKey]?.[stat],
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ),
-                )}
+                {strategyTable.rows.map((key) => (
+                  <tr key={key}>
+                    <th scope="row">{strategyNames[key]}</th>
+                    {columns.map((stat) => (
+                      <td key={stat}>
+                        {format(
+                          metricKey,
+                          comparison.strategies[key][side][metricKey]?.[stat],
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -181,17 +217,22 @@ export default function CombinedControlsResults({
             <table aria-label="Парные разницы комбинированной стратегии">
               <thead>
                 <tr>
-                  <th>Стратегия сравнения</th>
-                  {columns.map((stat) => (
-                    <th key={stat}>
-                      {isHistorical ? "Разница" : statisticLabels[stat]}
-                    </th>
-                  ))}
-                  <th>Лучше</th>
+                  {differenceTable.header("strategy", "Стратегия сравнения", {
+                    firstDirection: "ascending",
+                  })}
+                  {columns.map((stat) =>
+                    differenceTable.header(
+                      stat,
+                      isHistorical ? "Разница" : statisticLabels[stat],
+                    ),
+                  )}
+                  {differenceTable.header("wins", "Лучше", {
+                    title: "Сортировать по доле превосходства",
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {rivals.map(([key, rival]) => {
+                {differenceTable.rows.map(([key, rival]) => {
                   const d = rival.differences[metricKey];
                   return (
                     <tr key={key}>
@@ -216,15 +257,26 @@ export default function CombinedControlsResults({
             <table aria-label="Парное сравнение доходности и риска">
               <thead>
                 <tr>
-                  <th>Стратегия сравнения</th>
-                  <th>CAGR ≥ при меньшей волатильности</th>
-                  <th>CAGR ≥ при меньшей просадке</th>
-                  <th>Волатильность и просадка ниже</th>
+                  {jointRiskTable.header("strategy", "Стратегия сравнения", {
+                    firstDirection: "ascending",
+                  })}
+                  {jointRiskTable.header(
+                    "cagr_preserved_lower_volatility",
+                    "CAGR ≥ при меньшей волатильности",
+                  )}
+                  {jointRiskTable.header(
+                    "cagr_preserved_lower_drawdown",
+                    "CAGR ≥ при меньшей просадке",
+                  )}
+                  {jointRiskTable.header(
+                    "lower_volatility_and_drawdown",
+                    "Волатильность и просадка ниже",
+                  )}
                   <th>Потеря CAGR при снижении риска, медиана (P5–P95)</th>
                 </tr>
               </thead>
               <tbody>
-                {rivals.map(([key, rival]) => {
+                {jointRiskTable.rows.map(([key, rival]) => {
                   const loss = rival.cagr_loss_when_risk_falls;
                   return (
                     <tr key={key}>

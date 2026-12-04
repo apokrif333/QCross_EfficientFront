@@ -33,16 +33,19 @@ from app.analytics.references import differential_moments
 from app.analytics.splitting import BOOTSTRAP_METHODOLOGY, bootstrap_folds
 
 
-def stationary_indices(observations: int, expected_block_length: float, rng) -> np.ndarray:
+def stationary_indices(
+    observations: int, expected_block_length: float, rng, *, length=None
+) -> np.ndarray:
     if observations < 1 or not 1 <= expected_block_length <= 24:
         raise AnalyticsError("Expected bootstrap block length must be 1 to 24 months.")
-    indices = np.empty(observations, dtype=np.int64)
+    length = observations if length is None else length
+    indices = np.empty(length, dtype=np.int64)
     position = 0
-    while position < observations:
+    while position < length:
         start = int(rng.integers(observations))
-        length = min(int(rng.geometric(1 / expected_block_length)), observations - position)
-        indices[position : position + length] = (start + np.arange(length)) % observations
-        position += length
+        block = min(int(rng.geometric(1 / expected_block_length)), length - position)
+        indices[position : position + block] = (start + np.arange(block)) % observations
+        position += block
     return indices
 
 

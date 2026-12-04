@@ -30,6 +30,93 @@ import type {
   CalibrationResult,
 } from "./calibration";
 const BASE = import.meta.env.VITE_API_BASE_URL || "";
+const REFRESH_PATH = "/api/v1/returns-refresh";
+const PREVIEW_PATHS = new Set([
+  "/api/v1/analytics/data-preview",
+  "/api/v1/analytics/stability-preview",
+  "/api/v1/analytics/bootstrap-calibration/preview",
+]);
+
+export interface MonthlyRefreshStatus {
+  state:
+    | "idle"
+    | "checking"
+    | "skipped"
+    | "current"
+    | "updating"
+    | "waiting"
+    | "failed"
+    | "disabled";
+  target_month: string | null;
+  latest_month: string | null;
+  missing_instruments: number;
+  total_pairs: number;
+  processed_pairs: number;
+  updated_instruments: number;
+  extended_instruments?: number;
+  historical_observations_added?: number;
+  extensions?: {
+    ticker: string;
+    currency: string;
+    previous_start_date: string;
+    new_start_date: string;
+    added_observations: number;
+  }[];
+  missing: {
+    ticker: string;
+    currency: string;
+    from_month: string;
+    reason: "pending" | "unpublished" | "error";
+  }[];
+  last_successful_check: string | null;
+  last_successful_extension_check?: string | null;
+  next_retry_at: string | null;
+  history_revision: string | null;
+}
+
+export const historyIsRefreshing = (status?: MonthlyRefreshStatus) =>
+  status?.state === "checking" || status?.state === "updating";
+
+export function getHistoryRefresh(trigger: boolean, signal?: AbortSignal) {
+  return requestJson<MonthlyRefreshStatus>(
+    REFRESH_PATH,
+    {
+      method: trigger ? "POST" : "GET",
+    },
+    signal,
+  );
+}
+
+function waitForPoll(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(new ApiError("Ожидание отменено."));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function awaitHistory(signal?: AbortSignal) {
+  try {
+    let status = await getHistoryRefresh(true, signal);
+    let delay = 150;
+    while (historyIsRefreshing(status)) {
+      await waitForPoll(delay, signal);
+      status = await getHistoryRefresh(false, signal);
+      delay = 1000;
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // The server also checks history on the analytics route.
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -44,6 +131,12 @@ export async function requestJson<T>(
   init: RequestInit = {},
   signal?: AbortSignal,
 ): Promise<T> {
+  if (
+    init.method === "POST" &&
+    path.startsWith("/api/v1/analytics/") &&
+    !PREVIEW_PATHS.has(path)
+  )
+    await awaitHistory(signal);
   const timeout = AbortSignal.timeout(15000);
   try {
     const response = await fetch(`${BASE}${path}`, {
@@ -352,6 +445,15 @@ export function runAdaptiveLab<T>(
   return submitJob<AdaptiveJob<T>>(kind, body, onProgress, signal);
 }
 
+export function runRebalancingStability<T>(
+  kind: "stability-samples" | "stability-analysis",
+  body: object,
+  onProgress: (job: Job<{ data: T }>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<{ data: T }>(kind, body, onProgress, signal);
+}
+
 async function submitJob<T>(
   kind: Job["kind"] | "bootstrap-analysis",
   body: object,
@@ -374,21 +476,7 @@ async function submitJob<T>(
       throw new ApiError(
         "Превышено время ожидания задания. Проверьте его статус на сервере.",
       );
-    await new Promise<void>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new ApiError("Ожидание отменено."));
-        return;
-      }
-      const abort = () => {
-        clearTimeout(timer);
-        reject(new ApiError("Ожидание отменено."));
-      };
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      }, 350);
-      signal.addEventListener("abort", abort, { once: true });
-    });
+    await waitForPoll(350, signal);
     job = await requestJson<Job<T>>(job.status_url, {}, signal);
     onProgress(job);
   }

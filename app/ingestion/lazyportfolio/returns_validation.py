@@ -26,7 +26,7 @@ def validate_returns(data: ExtractedReturns, *, today: date | None = None) -> Re
     if (
         data.source_symbol == "VTI"
         and data.currency == "USD"
-        and data.start_date != date(1793, 1, 31)
+        and not data.start_date <= date(1793, 1, 31) <= data.end_date
     ):
         report.errors.append("VTI pilot must include the published history starting January 1793")
     if count < 1 or len(obs) != count or len(obs) != data.expected_count:

@@ -19,6 +19,11 @@ MIN_COVARIANCE_TRAIN = 60
 MIN_COVARIANCE_VALIDATION = 30
 
 
+def historical_windows(observations, length, *, step, start=0):
+    """Complete chronological windows after any observations reserved for warm-up."""
+    return [slice(begin, begin + length) for begin in range(start, observations - length + 1, step)]
+
+
 def _valid_integer(value: int) -> bool:
     return isinstance(value, Integral) and not isinstance(value, bool)
 

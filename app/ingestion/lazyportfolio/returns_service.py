@@ -14,7 +14,11 @@ from app.config import Settings
 from app.db.models import Instrument, ReturnSeries
 from app.ingestion.base import IngestionError
 from app.ingestion.lazyportfolio.client import FetchedPage, LazyPortfolioClient
-from app.ingestion.lazyportfolio.returns_models import ReturnExtractionError, ReturnValidationError
+from app.ingestion.lazyportfolio.returns_models import (
+    ExtractedReturns,
+    ReturnExtractionError,
+    ReturnValidationError,
+)
 from app.ingestion.lazyportfolio.returns_parser import parse_returns
 from app.ingestion.lazyportfolio.returns_validation import validate_returns
 from app.ingestion.lazyportfolio.service import refresh_export_return_statuses
@@ -125,6 +129,42 @@ class LazyPortfolioReturnsService:
                 "url": url,
             },
         )
+        data = self.extract_native(instrument, url, save_raw=save_raw)
+        report = validate_returns(data)
+        if not report.passed:
+            self.repository.checkpoint(
+                instrument.id,
+                currency,
+                "partial",
+                {
+                    "reason": "Extracted data failed validation",
+                    "errors": report.errors,
+                    "url": url,
+                },
+            )
+            raise ReturnValidationError(report)
+        result = self.repository.synchronize(instrument.id, data, accept_revisions=accept_revisions)
+        status = "successful" if result["accepted"] else "partial"
+        self.repository.checkpoint(
+            instrument.id,
+            currency,
+            status,
+            {
+                "url": url,
+                "resolved_url": data.source_url,
+                "validation_status": "validated",
+                "sync": result,
+                "warnings": report.warnings,
+            },
+        )
+        return status
+
+    def extract_native(
+        self, instrument: Instrument, url: str, *, save_raw: bool | None = None
+    ) -> ExtractedReturns:
+        currency = instrument.currency
+        if currency is None:
+            raise ReturnExtractionError("Native currency is not supplied by the catalog")
         page = self.fetch(url)
         if page.url.rstrip("/").endswith("-dividend-yield"):
             candidates = {
@@ -162,34 +202,7 @@ class LazyPortfolioReturnsService:
         data.snapshot_path = str(snapshot) if snapshot else None
         data.snapshot_sha256 = hashlib.sha256(page.content).hexdigest()
         data.snapshot_encoding = page.encoding
-        report = validate_returns(data)
-        if not report.passed:
-            self.repository.checkpoint(
-                instrument.id,
-                currency,
-                "partial",
-                {
-                    "reason": "Extracted data failed validation",
-                    "errors": report.errors,
-                    "url": url,
-                },
-            )
-            raise ReturnValidationError(report)
-        result = self.repository.synchronize(instrument.id, data, accept_revisions=accept_revisions)
-        status = "successful" if result["accepted"] else "partial"
-        self.repository.checkpoint(
-            instrument.id,
-            currency,
-            status,
-            {
-                "url": url,
-                "resolved_url": page.url,
-                "validation_status": "validated",
-                "sync": result,
-                "warnings": report.warnings,
-            },
-        )
-        return status
+        return data
 
     def run(
         self,

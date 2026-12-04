@@ -6,14 +6,18 @@ import { number, percent } from "../lib/display";
 import {
   DEFAULT_MARKETS,
   MARKET_RANGES,
+  adaptiveStrategyName as name,
   type AdaptiveResult,
   type AnalysisSettings,
   type ExampleResult,
   type MarketConfig,
   type MarketsResult,
+  type RealResult,
 } from "../lib/adaptiveMomentum";
 import Plot from "./Plot";
+import AdaptiveTemporalStability from "./AdaptiveTemporalStability";
 import { drawdowns } from "./PortfolioPathCharts";
+import { useTableSort } from "./useTableSort";
 
 const MARKET_NAMES: Record<string, string> = {
   all: "Все рынки",
@@ -37,13 +41,6 @@ const METRICS = [
 ] as const;
 const STATS = ["mean", "median", "sd", "p5", "p95", "min", "max"] as const;
 const COEFFICIENTS = [0, 0.5, 1, 1.5, 2];
-const name = (key: string) =>
-  ({
-    buy_hold: "Buy & Hold",
-    adaptive: "Adaptive MOM",
-    static: "Статический эталон",
-  })[key] ?? `MOM ${key.slice(4)}`;
-
 function TestDistributions({ result }: { result: AdaptiveResult }) {
   const [group, setGroup] = useState("all");
   const [metric, setMetric] = useState("cagr");
@@ -55,6 +52,13 @@ function TestDistributions({ result }: { result: AdaptiveResult }) {
   const highlighted = `mom_${result.best_fixed}`;
   const visible = Object.keys(cohort.strategies).filter(
     (key) => !key.startsWith("mom_") || allFixed || key === highlighted,
+  );
+  const table = useTableSort(
+    visible,
+    (key, column: "strategy" | (typeof STATS)[number]) =>
+      column === "strategy"
+        ? name(key)
+        : cohort.strategies[key][metric]?.[column],
   );
   const hold = cohort.strategies.buy_hold.cagr.mean;
   const adaptive = cohort.strategies.adaptive?.cagr.mean;
@@ -101,16 +105,16 @@ function TestDistributions({ result }: { result: AdaptiveResult }) {
         <table aria-label="Результаты Adaptive Momentum на Test">
           <thead>
             <tr>
-              <th>Стратегия</th>
+              {table.header("strategy", "Стратегия", {
+                firstDirection: "ascending",
+              })}
               {["Mean", "Median", "SD", "P5", "P95", "Min", "Max"].map(
-                (text) => (
-                  <th key={text}>{text}</th>
-                ),
+                (text, index) => table.header(STATS[index], text),
               )}
             </tr>
           </thead>
           <tbody>
-            {visible.map((key) => (
+            {table.rows.map((key) => (
               <tr key={key}>
                 <th scope="row">
                   {name(key)}
@@ -264,6 +268,27 @@ function ExampleCharts({ result }: { result: ExampleResult }) {
     ["Sortino", "sortino_ratio", number],
     ["Calmar", "calmar_ratio", number],
   ] as const;
+  const table = useTableSort(
+    Object.entries(result.paths),
+    (
+      [key, path],
+      column:
+        | "strategy"
+        | "commissions"
+        | "taxes"
+        | "turnover"
+        | "risk_exposure"
+        | (typeof metrics)[number][1],
+    ) => {
+      if (column === "strategy") return name(key);
+      return column === "commissions" ||
+        column === "taxes" ||
+        column === "turnover" ||
+        column === "risk_exposure"
+        ? path[column]
+        : path.metrics[column];
+    },
+  );
   const data = Object.entries(result.paths).map(([key, path]): Data => ({
     type: "scatter",
     mode: "lines",
@@ -277,18 +302,18 @@ function ExampleCharts({ result }: { result: ExampleResult }) {
         <table aria-label={`Показатели Net · ${label}`}>
           <thead>
             <tr>
-              <th>Стратегия · Net</th>
-              {metrics.map(([title]) => (
-                <th key={title}>{title}</th>
-              ))}
-              <th>Комиссии в год</th>
-              <th>Налог в год</th>
-              <th>Оборот в год</th>
-              <th>Рыночная экспозиция</th>
+              {table.header("strategy", "Стратегия · Net", {
+                firstDirection: "ascending",
+              })}
+              {metrics.map(([title, key]) => table.header(key, title))}
+              {table.header("commissions", "Комиссии в год")}
+              {table.header("taxes", "Налог в год")}
+              {table.header("turnover", "Оборот в год")}
+              {table.header("risk_exposure", "Рыночная экспозиция")}
             </tr>
           </thead>
           <tbody>
-            {Object.entries(result.paths).map(([key, path]) => (
+            {table.rows.map(([key, path]) => (
               <tr key={key}>
                 <th scope="row">{name(key)}</th>
                 {metrics.map(([title, metric, format]) => (
@@ -335,6 +360,33 @@ function ExampleCharts({ result }: { result: ExampleResult }) {
   );
 }
 
+function RealCheckParameters({ result }: { result: RealResult }) {
+  const {
+    best_fixed,
+    formula,
+    static_exposure,
+    optimized_static_exposure,
+    settings,
+  } = result.parameters;
+  const [a, b, c] = formula;
+  return (
+    <section aria-label="Параметры исторической проверки">
+      <p className="hint">
+        Оптимизация <code>{result.analysis_job_id}</code> · Adaptive MOM{" "}
+        {`(a = ${a}, b = ${b}, c = ${c})`} · Fixed MOM {best_fixed} мес. · Доля
+        рискового актива в Static {percent(static_exposure)}, в Optimized Static{" "}
+        {percent(optimized_static_exposure)}.
+      </p>
+      <p className="hint">
+        Комиссия за сделку {percent(settings.transaction_fee_rate)} · Налог на
+        прирост капитала {percent(settings.capital_gains_tax_rate)} · Доходность
+        защиты {percent(settings.hedge_return)} годовых · Допустимая потеря CAGR
+        при подборе {number(100 * settings.cagr_tolerance, 2)} п. п.
+      </p>
+    </section>
+  );
+}
+
 export default function AdaptiveMomentumLab({
   mode,
   instruments,
@@ -363,7 +415,7 @@ export default function AdaptiveMomentumLab({
   const [index, setIndex] = useState(1);
   const [instrument, setInstrument] = useState("");
   const [path, setPath] = useState<ExampleResult>();
-  const [real, setReal] = useState<ExampleResult>();
+  const [real, setReal] = useState<RealResult>();
   const [work, setWork] = useState("");
   const [job, setJob] = useState<Job<unknown>>();
   const [error, setError] = useState("");
@@ -376,6 +428,7 @@ export default function AdaptiveMomentumLab({
     body: object,
     onResult: (data: T, id: string) => void,
   ) => {
+    if (controller.current || mode !== "live") return;
     setWork(kind);
     setError("");
     setJob(undefined);
@@ -392,7 +445,7 @@ export default function AdaptiveMomentumLab({
         },
         abort.signal,
       );
-      onResult(result.data, id);
+      if (!abort.signal.aborted) onResult(result.data, id);
     } catch (reason) {
       if (!abort.signal.aborted) setError((reason as Error).message);
     } finally {
@@ -410,9 +463,11 @@ export default function AdaptiveMomentumLab({
           JSON.stringify(value) !==
           JSON.stringify(result.settings[field as keyof AnalysisSettings]),
       ));
+  const currentReal =
+    !stale && real?.analysis_job_id === analysis?.id ? real : undefined;
   return (
-    <section className="card">
-      <h2>Adaptive Momentum Lab</h2>
+    <section className="card settings-panel">
+      <h2 className="settings-panel-title">Adaptive Momentum Lab</h2>
       {mode !== "live" && (
         <p className="hint">Запуск генератора и расчётов доступен в Live.</p>
       )}
@@ -425,8 +480,8 @@ export default function AdaptiveMomentumLab({
         }}
       >
         <fieldset disabled={locked}>
-          <h3>Синтетические рынки</h3>
-          <div className="rolling-controls adaptive-market-controls">
+          <h3 className="settings-subheading">Синтетические рынки</h3>
+          <div className="settings-grid adaptive-market-controls">
             {(
               [
                 ["paths", "Траектории", 20, 20000],
@@ -465,7 +520,7 @@ export default function AdaptiveMomentumLab({
               </select>
             </label>
           </div>
-          <div className="table-scroll">
+          <div className="table-scroll adaptive-market-ranges">
             <table aria-label="Диапазоны генератора">
               <thead>
                 <tr>
@@ -531,8 +586,8 @@ export default function AdaptiveMomentumLab({
         }}
       >
         <fieldset disabled={locked}>
-          <h3>Выбор формулы</h3>
-          <div className="rolling-controls">
+          <h3 className="settings-subheading">Выбор формулы</h3>
+          <div className="settings-grid adaptive-formula-controls">
             {(
               [
                 ["hedge_return", "Доходность защиты, % годовых", -99.99, 100],
@@ -665,6 +720,48 @@ export default function AdaptiveMomentumLab({
                 ` · статическая экспозиция из Train ${percent(result.static_exposure)}`}
               .
             </p>
+            {result.optimized_static === null && (
+              <p className="warning">
+                Для Optimized Static нет аллокации, удовлетворяющей порогу CAGR
+                на Train и Validation.
+              </p>
+            )}
+            {result.optimized_static && (
+              <>
+                <p>
+                  <strong>Optimized Static</strong> ·{" "}
+                  {percent(result.optimized_static.risk_exposure, 0)} в рисковом
+                  активе ·{" "}
+                  {percent(1 - result.optimized_static.risk_exposure, 0)} в
+                  защитном активе.
+                </p>
+                <div className="table-scroll">
+                  <table aria-label="Optimized Static на Train и Validation">
+                    <thead>
+                      <tr>
+                        <th scope="col">Выборка</th>
+                        <th scope="col">Средняя CAGR Net</th>
+                        <th scope="col">Средняя максимальная просадка Net</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(
+                        [
+                          ["Train", result.optimized_static.train],
+                          ["Validation", result.optimized_static.validation],
+                        ] as const
+                      ).map(([label, summary]) => (
+                        <tr key={label}>
+                          <th scope="row">{label}</th>
+                          <td>{percent(summary.cagr, 2)}</td>
+                          <td>{percent(summary.drawdown, 2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
             <p className="hint">
               {result.train_best_formula &&
                 `Коэффициенты минимума просадки на Train (${result.train_best_formula.join(", ")}). `}
@@ -686,7 +783,7 @@ export default function AdaptiveMomentumLab({
               );
             }}
           >
-            <h3>Синтетическая траектория</h3>
+            <h3 className="settings-subheading">Синтетическая траектория</h3>
             <fieldset disabled={locked}>
               <div className="rolling-controls">
                 <label>
@@ -720,17 +817,27 @@ export default function AdaptiveMomentumLab({
               className="subsection"
               onSubmit={(e) => {
                 e.preventDefault();
-                void go<ExampleResult>(
+                if (locked || stale || !instrument) return;
+                const analysisId = analysis.id;
+                void go<RealResult>(
                   "adaptive-momentum-real",
                   {
-                    analysis_job_id: analysis.id,
+                    analysis_job_id: analysisId,
                     instrument_id: Number(instrument),
                   },
-                  setReal,
+                  (data) => {
+                    if (data.analysis_job_id !== analysisId)
+                      throw new Error(
+                        "Историческая проверка вернула данные другой оптимизации. Запустите проверку снова.",
+                      );
+                    setReal(data);
+                  },
                 );
               }}
             >
-              <h3>Проверка на реальных данных</h3>
+              <h3 className="settings-subheading">
+                Проверка на реальных данных
+              </h3>
               <fieldset disabled={locked}>
                 <div className="rolling-controls">
                   <label>
@@ -748,17 +855,30 @@ export default function AdaptiveMomentumLab({
                       ))}
                     </select>
                   </label>
-                  <button disabled={!instrument}>Проверить формулу</button>
+                  <button disabled={!instrument || stale}>
+                    Проверить формулу
+                  </button>
                 </div>
               </fieldset>
+              {stale && (
+                <p className="hint">
+                  Подберите формулу с текущими настройками, чтобы проверить её
+                  на реальных данных.
+                </p>
+              )}
             </form>
           )}
-          {real && (
+          {currentReal && (
             <>
               <p className="hint">
-                {real.ticker} · {real.months[0]} — {real.months.at(-1)}.
+                {currentReal.ticker} · {currentReal.months[0]} —{" "}
+                {currentReal.months.at(-1)}.
               </p>
-              <ExampleCharts result={real} />
+              <RealCheckParameters result={currentReal} />
+              <ExampleCharts result={currentReal} />
+              {currentReal.temporal && (
+                <AdaptiveTemporalStability results={currentReal.temporal} />
+              )}
             </>
           )}
         </>

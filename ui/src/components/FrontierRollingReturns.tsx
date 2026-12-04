@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { Data, Layout } from "plotly.js";
 import type { BenchmarkHistory, FrontierResult } from "../types";
 import { number, percent, escapeHtml } from "../lib/display";
@@ -14,6 +14,8 @@ import {
 import { linearQuantile } from "../lib/statistics";
 import Plot from "./Plot";
 import ConditionalReturns from "./ConditionalReturns";
+import { useTableSort } from "./useTableSort";
+import TableGroups from "./TableGroups";
 
 type RollingPath = WealthPath & {
   id: string;
@@ -105,6 +107,119 @@ const comparisonLayout: Partial<Layout> = {
 };
 const dateRange = ({ start, end }: { start: string; end: string }) =>
   `${start} — ${end}`;
+
+function CalendarReturnsTable({
+  rows: annualRows,
+  benchmarkSelected,
+  benchmarkTicker,
+  portfolioType,
+  basis,
+  gross,
+}: {
+  rows: ReturnType<typeof calendarReturns>;
+  benchmarkSelected: boolean;
+  benchmarkTicker?: string;
+  portfolioType: string;
+  basis: string | undefined;
+  gross: boolean;
+}) {
+  const titleId = useId();
+  const title = "Доходность по календарным годам";
+  const { rows, header } = useTableSort(
+    annualRows,
+    (row, key: "year" | "reference" | "user" | "difference") => row[key],
+    { column: "year", direction: "descending" },
+  );
+  const benchmarkLabel =
+    "Доходность Benchmark" + (benchmarkTicker ? ` · ${benchmarkTicker}` : "");
+  const portfolioLabel = `Доходность ${portfolioType} портфеля`;
+
+  return (
+    <section aria-labelledby={titleId} className="calendar-returns">
+      <header className="calendar-returns-heading">
+        <h3 id={titleId}>{title}</h3>
+        <span className="hint">
+          {basis === "real" ? "Real" : "Nominal"} · {gross ? "Gross" : "Net"}
+        </span>
+      </header>
+      <TableGroups
+        rows={rows}
+        label={title}
+        minWidth={benchmarkSelected ? 268 : 152}
+      >
+        {(group, label) => (
+          <table aria-label={label}>
+            <thead>
+              <tr>
+                {header("year", "Год")}
+                {benchmarkSelected &&
+                  header("reference", benchmarkTicker ?? "Benchmark", {
+                    "aria-label": benchmarkLabel,
+                  })}
+                {header("user", "Портфель", { "aria-label": portfolioLabel })}
+                {benchmarkSelected &&
+                  header("difference", "Δ, п. п.", {
+                    "aria-label": "Портфель − Benchmark, п. п.",
+                  })}
+              </tr>
+            </thead>
+            <tbody>
+              {group.map(
+                ({
+                  year,
+                  first,
+                  last,
+                  annotation,
+                  reference,
+                  user,
+                  difference,
+                }) => (
+                  <tr key={year}>
+                    <th scope="row" title={`${first} — ${last}`}>
+                      {year}
+                      {annotation && <small> · {annotation}</small>}
+                    </th>
+                    {benchmarkSelected && (
+                      <td
+                        className={
+                          (reference ?? 0) < 0 ? "negative-return" : undefined
+                        }
+                      >
+                        {percent(reference, 2)}
+                      </td>
+                    )}
+                    <td
+                      className={
+                        (user ?? 0) < 0 ? "negative-return" : undefined
+                      }
+                    >
+                      {percent(user, 2)}
+                    </td>
+                    {benchmarkSelected && (
+                      <td
+                        className={
+                          difference == null || difference === 0
+                            ? undefined
+                            : difference > 0
+                              ? "positive-return"
+                              : "negative-return"
+                        }
+                      >
+                        {difference == null
+                          ? "—"
+                          : `${difference > 0 ? "+" : ""}${number(difference * 100, 2)}`}
+                      </td>
+                    )}
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        )}
+      </TableGroups>
+    </section>
+  );
+}
 
 export default function FrontierRollingReturns({
   result,
@@ -443,7 +558,7 @@ export default function FrontierRollingReturns({
             </>
           )}
           <h3>Скользящая будущая доходность после комиссий и налогов</h3>
-          <label>
+          <label className="settings-field">
             Период будущей доходности, лет
             <select
               value={futureYears}
@@ -521,62 +636,14 @@ export default function FrontierRollingReturns({
         </p>
       )}
       {research && (
-        <section aria-labelledby="calendar-returns-title">
-          <h3 id="calendar-returns-title">Доходность по календарным годам</h3>
-          <p className="hint">
-            {basis === "real" ? "Real" : "Nominal"} · {gross ? "Gross" : "Net"}
-          </p>
-          <div className="table-scroll">
-            <table aria-labelledby="calendar-returns-title">
-              <thead>
-                <tr>
-                  <th>Год</th>
-                  {benchmarkSelected && (
-                    <th>
-                      Доходность Benchmark
-                      {benchmark && ` · ${benchmark.ticker}`}
-                    </th>
-                  )}
-                  <th>
-                    Доходность{" "}
-                    {control ? "управляемого портфеля" : "пассивного портфеля"}
-                  </th>
-                  {benchmarkSelected && <th>Портфель − Benchmark, п. п.</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {annualRows.map((row) => (
-                  <tr key={row.year}>
-                    <th scope="row" title={`${row.first} — ${row.last}`}>
-                      {row.year}
-                      {row.annotation && ` · ${row.annotation}`}
-                    </th>
-                    {benchmarkSelected && <td>{percent(row.reference, 2)}</td>}
-                    <td>{percent(row.user, 2)}</td>
-                    {benchmarkSelected && (
-                      <td
-                        style={{
-                          color:
-                            row.difference == null
-                              ? undefined
-                              : row.difference > 0
-                                ? "#167344"
-                                : row.difference < 0
-                                  ? colors.negative
-                                  : undefined,
-                        }}
-                      >
-                        {row.difference == null
-                          ? "—"
-                          : `${row.difference > 0 ? "+" : ""}${number(row.difference * 100, 2)}`}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <CalendarReturnsTable
+          rows={annualRows}
+          benchmarkSelected={benchmarkSelected}
+          benchmarkTicker={benchmark?.ticker}
+          portfolioType={control ? "управляемого" : "пассивного"}
+          basis={basis}
+          gross={gross}
+        />
       )}
     </section>
   );

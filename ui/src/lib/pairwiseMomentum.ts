@@ -68,7 +68,15 @@ export interface NullDistribution {
   p5: number;
   p95: number;
   percentile: number;
+  p_value?: number;
   samples: number[];
+}
+
+export interface RandomMarketFixedLookback extends NullDistribution {
+  lookback: number;
+  sd: number;
+  positive_share: number;
+  plateau_share: number;
 }
 
 export interface RandomMarketResult {
@@ -76,6 +84,7 @@ export interface RandomMarketResult {
   generations: number;
   seed: number;
   temporal?: { start: string; end: string; lookback: number } | null;
+  fixed_lookbacks?: Record<string, RandomMarketFixedLookback[]>;
   comparisons: Record<
     string,
     {

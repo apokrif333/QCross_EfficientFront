@@ -26,6 +26,7 @@ def settings(tmp_path: Path) -> Settings:
         cache_dir=tmp_path / "cache",
         log_dir=tmp_path / "logs",
         archive_dir=tmp_path / "archive",
+        returns_refresh_enabled=False,
     )
 
 

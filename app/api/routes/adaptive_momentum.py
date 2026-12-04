@@ -36,7 +36,7 @@ def _analysis(request, job_id):
     if job["status"] != "completed":
         raise HTTPException(409, "Complete the synthetic analysis first.")
     data = job["result"]["data"]
-    return {
+    analysis = {
         key: data[key]
         for key in (
             "market_id",
@@ -47,6 +47,8 @@ def _analysis(request, job_id):
             "test_paths",
         )
     }
+    analysis["optimized_static"] = data.get("optimized_static")
+    return analysis
 
 
 @router.post("/adaptive-markets", response_model=JobRead, status_code=202)
@@ -120,5 +122,6 @@ def adaptive_check(
         "adaptive-momentum-real",
         panel,
         analysis=analysis,
+        analysis_job_id=body.analysis_job_id,
         _api_request=body.model_dump(mode="json"),
     )

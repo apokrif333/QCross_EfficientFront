@@ -183,17 +183,15 @@ export default function AssetBuilder({
     onChange(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   return (
     <section
-      className="asset-builder"
+      className="asset-builder settings-panel"
       aria-label="Активы и пользовательский портфель"
     >
+      <h2 className="settings-panel-title">Активы и ваш портфель (Core)</h2>
       <div className="section-heading">
-        <div>
-          <h2>Активы и ваш портфель (Core)</h2>
-          <p>
-            2–15 инструментов · USD · аллокация 100% или 0% для расчёта без
-            пользовательского портфеля
-          </p>
-        </div>
+        <p>
+          2–15 инструментов · USD · аллокация 100% или 0% для расчёта без
+          пользовательского портфеля
+        </p>
         <span className={`allocation-total ${error ? "invalid" : ""}`}>
           Аллокация: {total.toFixed(2)}%
         </span>

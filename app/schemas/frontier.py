@@ -601,6 +601,8 @@ class JobRead(BaseModel):
         "resampled-frontier",
         "rolling-efficiency",
         "rebalancing-optimization",
+        "stability-samples",
+        "stability-analysis",
         "asset-trend-sensitivity",
         "bootstrap-trend-sensitivity",
         "bootstrap-downside-sensitivity",
@@ -628,6 +630,12 @@ class JobRead(BaseModel):
     bootstrap_combined_sensitivity_available: bool = False
 
 
+class StabilityJobResult(BaseModel):
+    stability_lab: Literal[True]
+    data: dict
+    reproducibility: dict
+
+
 class JobResultRead(JobRead):
     result: (
         FrontierResult
@@ -646,5 +654,6 @@ class JobResultRead(JobRead):
         | RandomMarketResult
         | TemporalMomentumResult
         | AdaptiveJobResult
+        | StabilityJobResult
         | None
     )

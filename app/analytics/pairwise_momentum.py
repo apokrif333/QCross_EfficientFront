@@ -15,6 +15,7 @@ from app.analytics.portfolio_simulator import (
     TARGET_PATH_RATIO_METRICS,
     simulate_target_paths,
 )
+from app.analytics.splitting import historical_windows
 
 LOOKBACKS = np.arange(1, 37)
 WARMUP = 36
@@ -92,13 +93,7 @@ def _lead_asset(scores, left, right):
 
 
 def _scopes(size, interval_months):
-    return [
-        slice(0, size),
-        *(
-            slice(i, i + interval_months)
-            for i in range(0, size - interval_months + 1, interval_months)
-        ),
-    ]
+    return [slice(0, size), *historical_windows(size, interval_months, step=interval_months)]
 
 
 def _evaluate(values, pairs, scopes, *, metrics_settings=None, scores=None):
@@ -183,12 +178,14 @@ def _plateaus(premium, tolerance):
 
 
 def _best(premium, plateaus):
-    hits = plateaus.sum(axis=-1)
-    median = np.median(premium, axis=-1)
+    return _best_momentum(np.median(premium, axis=-1), plateaus.sum(axis=-1), premium.shape[-1])
+
+
+def _best_momentum(median, hits, count):
     best = min(range(len(LOOKBACKS)), key=lambda i: (-hits[i], -round(median[i], 12), i))
     return {
         "lookback": best + 1,
-        "plateau_share": float(hits[best] / premium.shape[-1]),
+        "plateau_share": float(hits[best] / count),
         "median_timing_premium": float(median[best]),
     }
 
@@ -287,8 +284,14 @@ def analyze_pairwise_momentum(
         for i, lookback in enumerate(LOOKBACKS)
     ]
     best = {"full": _best(premiums[0], included[0])}
+    fixed_timing_premiums = {"full": [row["median_timing_premium"] for row in summary]}
     if len(scopes) > 1:
-        best["intervals"] = _best(_pooled(premiums), _pooled(included))
+        pooled = _pooled(premiums)
+        pooled_medians = np.median(pooled, axis=-1)
+        best["intervals"] = _best_momentum(
+            pooled_medians, _pooled(included).sum(axis=-1), pooled.shape[-1]
+        )
+        fixed_timing_premiums["intervals"] = pooled_medians.tolist()
     return {
         "methodology": METHODOLOGY,
         "sample_sha256": panel.fingerprint,
@@ -296,6 +299,7 @@ def analyze_pairwise_momentum(
         "scopes": result_scopes,
         "summary": summary,
         "best": best,
+        "fixed_timing_premiums": fixed_timing_premiums,
         "reproducibility": {},
     }
 
@@ -309,8 +313,27 @@ def _null_distribution(values, historical):
         "p5": float(p5),
         "p95": float(p95),
         "percentile": float(np.mean(values <= historical + 1e-12)),
+        "p_value": float((1 + np.count_nonzero(values >= historical)) / (len(values) + 1)),
         "samples": values.tolist(),
     }
+
+
+def _fixed_lookback_results(values, historical, tolerance):
+    # Each permutation has a curve of pair medians. Apply the same plateau rule
+    # to that curve, separately from the legacy maximum pair-coverage statistic.
+    in_plateau = _plateaus(values[:, :, None], tolerance)[:, :, 0].mean(axis=0)
+    return [
+        {
+            "lookback": int(period),
+            **_null_distribution(draws, observed),
+            "sd": float(draws.std()),
+            "positive_share": float(np.mean(draws > 0)),
+            "plateau_share": float(in_plateau[i]),
+        }
+        for i, (period, draws, observed) in enumerate(
+            zip(LOOKBACKS, values.T, historical, strict=True)
+        )
+    ]
 
 
 def _temporal_cagr_gap(values, pairs, scores, lookback, **costs):
@@ -350,15 +373,15 @@ def analyze_temporal_stability(
 ):
     months = horizon_years * 12
     step = 12 if window_mode == "rolling" else months
-    starts = range(WARMUP, len(panel.values) - months + 1, step)
+    windows = historical_windows(len(panel.values), months, step=step, start=WARMUP)
     pairs = np.asarray(list(combinations(range(len(panel.assets)), 2)))
     intervals = []
-    for index, start in enumerate(starts):
+    for index, span in enumerate(windows):
         if _report_progress:
             _report_progress(
-                {"phase": "scoring", "completed_steps": index, "total_steps": len(starts)}
+                {"phase": "scoring", "completed_steps": index, "total_steps": len(windows)}
             )
-        stop = start + months
+        start, stop = span.start, span.stop
         window = panel.values[start - WARMUP : stop]
         scores = _momentum_scores(window)
         premium = _evaluate(window, pairs, [slice(None)], scores=scores)[0][0]
@@ -388,7 +411,7 @@ def analyze_temporal_stability(
         )
     if _report_progress and intervals:
         _report_progress(
-            {"phase": "scoring", "completed_steps": len(intervals), "total_steps": len(starts)}
+            {"phase": "scoring", "completed_steps": len(intervals), "total_steps": len(windows)}
         )
     return {
         "methodology": "pairwise_temporal_stability_v1",
@@ -409,6 +432,7 @@ def analyze_random_market(
     interval_months,
     plateau_tolerance,
     _historical,
+    _historical_fixed,
     _report_progress=None,
     _temporal=None,
     **_options,
@@ -424,6 +448,7 @@ def analyze_random_market(
     pairs = np.asarray(list(combinations(range(len(panel.assets)), 2)))
     rng = np.random.default_rng(RANDOM_SEED)
     samples = {key: np.empty((RANDOM_GENERATIONS, 2)) for key in _historical}
+    fixed = {key: np.empty((RANDOM_GENERATIONS, len(LOOKBACKS))) for key in _historical}
     for i in range(RANDOM_GENERATIONS):
         if _report_progress and (i % 5 == 0):
             _report_progress(
@@ -431,17 +456,16 @@ def analyze_random_market(
             )
         premium, _ = _evaluate(values[rng.permutation(len(values))], pairs, scopes)
         included = _plateaus(premium, plateau_tolerance)
-        if _temporal is None:
-            best = {"full": _best(premium[0], included[0])}
-            if "intervals" in samples:
-                best["intervals"] = _best(_pooled(premium), _pooled(included))
-            for key, counts in samples.items():
-                counts[i] = best[key]["plateau_share"], best[key]["median_timing_premium"]
-        else:
-            samples["interval"][i] = (
-                included[0].mean(axis=-1).max(),
-                np.median(premium[0, _temporal["lookback"] - 1]),
-            )
+        for key, counts in samples.items():
+            timing = _pooled(premium) if key == "intervals" else premium[0]
+            plateaus = _pooled(included) if key == "intervals" else included[0]
+            medians = np.median(timing, axis=-1)
+            fixed[key][i] = medians
+            if _temporal is None:
+                best = _best_momentum(medians, plateaus.sum(axis=-1), timing.shape[-1])
+                counts[i] = best["plateau_share"], best["median_timing_premium"]
+            else:
+                counts[i] = plateaus.mean(axis=-1).max(), medians[_temporal["lookback"] - 1]
     return {
         "methodology": METHODOLOGY,
         "sample_sha256": panel.fingerprint,
@@ -457,6 +481,10 @@ def analyze_random_market(
                 },
             }
             for key in _historical
+        },
+        "fixed_lookbacks": {
+            key: _fixed_lookback_results(fixed[key], historical, plateau_tolerance)
+            for key, historical in _historical_fixed.items()
         },
         "reproducibility": {},
     }

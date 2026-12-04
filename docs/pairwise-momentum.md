@@ -44,9 +44,24 @@ maximizes coverage, with ties decided by larger median Timing Premium and then
 shorter lookback. Net performance is displayed for historical paths. The two
 random statistics use gross Timing Premium and are independent of trading costs.
 The empirical percentile is the share of draws at or below the historical
-value. Pairs that share assets are dependent. The distributions describe the
+value, including ties. Each comparison also reports a one-sided permutation
+p-value, `(1 + count(random statistic >= historical statistic)) / (N + 1)`.
+If all draws tie the historical value, the percentile is 100% and the p-value is
+1. Pairs that share assets are dependent. The distributions describe the
 chosen permutation null and sample, with no separate tests that count the pairs
 as independent observations.
+
+The same draws also provide `fixed_lookbacks` for MOM 1–36, with each
+period's 500 Timing Premium values, historical value, mean, median,
+population standard deviation, P5, P95, positive share, plateau share,
+empirical percentile and p-value. Within a draw, Timing Premium for a period is
+the median across pairs, or across pair–interval combinations in the pooled
+view. With one pair the median is that pair's value. A period enters a draw's
+fixed-lookback plateau if the median is positive and within the configured
+tolerance of that draw's highest median. The original maximum pair coverage
+still uses the per-pair plateaus. Changing the histogram's MOM uses the saved
+samples. Fixed-period p-values are unadjusted for retrospective selection of
+lookbacks or pairs.
 
 `POST /api/v1/analytics/pairwise-momentum` accepts instrument IDs, dates,
 `interval_years`, `plateau_tolerance`, `transaction_fee_rate`,

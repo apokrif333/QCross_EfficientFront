@@ -245,13 +245,14 @@ export default function BootstrapTrendComparison({
                     >
                       {column === "commissions" && legacyCommissions
                         ? "Комиссии за год / начальный капитал"
-                        : label}
-                      {sort.column === column && (
-                        <span aria-hidden="true">
-                          {" "}
-                          {sort.descending ? "↓" : "↑"}
-                        </span>
-                      )}
+                        : label}{" "}
+                      <span className="table-sort-indicator" aria-hidden="true">
+                        {sort.column === column
+                          ? sort.descending
+                            ? "↓"
+                            : "↑"
+                          : "↕"}
+                      </span>
                     </button>
                   </th>
                 ),

@@ -19,6 +19,7 @@ it("never produces a result for failed or timed-out jobs", async () => {
       "fetch",
       vi
         .fn()
+        .mockResolvedValueOnce(reply({ state: "current" }))
         .mockResolvedValue(
           reply({ status, error: "solver failed", timeout_seconds: 300 }, 202),
         ),
@@ -39,6 +40,7 @@ it("returns incomplete responses honestly", async () => {
     "fetch",
     vi
       .fn()
+      .mockResolvedValueOnce(reply({ state: "current" }))
       .mockResolvedValueOnce(
         reply(
           { status: "completed", result_url: "/result", timeout_seconds: 300 },
@@ -57,6 +59,41 @@ it("returns incomplete responses honestly", async () => {
       )
     ).status,
   ).toBe("incomplete");
+});
+it("waits for a monthly refresh before submitting analytics", async () => {
+  vi.useFakeTimers();
+  const result = saved().result;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(reply({ state: "updating" }, 202))
+    .mockResolvedValueOnce(reply({ state: "current" }))
+    .mockResolvedValueOnce(
+      reply({ status: "completed", result_url: "/result" }, 202),
+    )
+    .mockResolvedValueOnce(reply({ result }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const job = runJob(
+      "frontier",
+      saved().request,
+      vi.fn(),
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(149);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/v1/returns-refresh",
+    ]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await job).toEqual(result);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/v1/returns-refresh",
+      "/api/v1/returns-refresh",
+      "/api/v1/analytics/frontier",
+      "/result",
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it("reports backend outage without a fallback success", async () => {
   vi.stubGlobal(

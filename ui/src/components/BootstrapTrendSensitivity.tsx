@@ -234,7 +234,7 @@ export default function BootstrapTrendSensitivity({
                 Gross
               </button>
             </div>
-            <label>
+            <label className="settings-field">
               Риск{" "}
               <select
                 value={risk}

@@ -1,11 +1,14 @@
 import time
+from functools import cached_property
 from itertools import combinations, product
 from math import comb
 
 import cvxpy as cp
 import numpy as np
+from scipy.optimize import linprog
 
 from app.analytics.constraints import AllocationConstraints
+from app.analytics.estimators import centered_returns, sample_spectrum
 from app.analytics.models import AnalyticsError, OptimizationResult
 
 
@@ -21,12 +24,19 @@ class PortfolioOptimizer:
         differential_mean=None,
         differential_covariance=None,
         differential_estimate=None,
+        differential_returns=None,
+        returns=None,
+        covariance_estimate=None,
     ):
         self.differential_mean, self.differential_covariance = (
             differential_mean,
             differential_covariance,
         )
         self.mean, self.covariance, self.constraints = mean, covariance, constraints
+        self.sharpe_returns = differential_returns if differential_mean is not None else returns
+        self.sharpe_estimate = (
+            differential_estimate if differential_mean is not None else covariance_estimate
+        )
         self.weights = cp.Variable(len(mean))
         self.target = cp.Parameter()
         self.aversion = cp.Parameter(nonneg=True)
@@ -166,32 +176,168 @@ class PortfolioOptimizer:
         return self._solve(self.utility_problem, self.weights)
 
     def max_sharpe(self, risk_free_rate: float = 0.03) -> OptimizationResult:
+        result = self._max_sharpe(risk_free_rate)
         if self.differential_mean is not None:
-            result = PortfolioOptimizer(
-                self.differential_mean, self.differential_covariance, self.constraints
-            ).max_sharpe(0)
             result.diagnostics["sharpe_objective"] = "estimated_differential_returns"
-            return result
-        excess = self.mean - risk_free_rate
-        attainable = self.maximum_return()
+        return result
+
+    def sharpe_mean(self, risk_free_rate):
+        return (
+            self.differential_mean
+            if self.differential_mean is not None
+            else self.mean - risk_free_rate
+        )
+
+    @cached_property
+    def sharpe_covariance(self):
+        if self.sharpe_estimate is not None and self.sharpe_estimate.unregularized is not None:
+            return self.sharpe_estimate.unregularized * 12
+        return (
+            self.differential_covariance if self.differential_mean is not None else self.covariance
+        )
+
+    @cached_property
+    def sharpe_sample_spectrum(self):
+        if self.sharpe_returns is not None:
+            s, basis, resolution = sample_spectrum(centered_returns(self.sharpe_returns))
+            annual = np.sqrt(12 / (len(self.sharpe_returns) - 1))
+            mask = s > resolution
+            return basis[mask], s[mask] * annual, resolution * annual
+        eigenvalues, vectors = np.linalg.eigh(self.sharpe_covariance)
+        tolerance = len(eigenvalues) * np.finfo(float).eps * max(0.0, eigenvalues[-1])
+        mask = eigenvalues > tolerance
+        return vectors[:, mask].T, np.sqrt(eigenvalues[mask]), np.sqrt(tolerance)
+
+    def sharpe_historical_volatility(self, weights):
+        basis, sd, _ = self.sharpe_sample_spectrum
+        return float(np.linalg.norm(sd * (basis @ weights)))
+
+    def sharpe_has_risk(self, weights):
+        basis, _, resolution = self.sharpe_sample_spectrum
+        return len(basis) == len(weights) or (
+            self.sharpe_historical_volatility(weights) > resolution * np.linalg.norm(weights)
+        )
+
+    def _sharpe_linear_fit(self, direction, equalities=None):
+        rules = self.constraints
+        # Vertex solutions avoid mistaking interior-point residuals at zero
+        # weight bounds for positive sample risk.
+        budget = np.ones((1, len(direction)))
+        groups = bool(rules.group_names)
+        result = linprog(
+            -direction,
+            A_ub=np.vstack((rules.group_matrix, -rules.group_matrix)) if groups else None,
+            b_ub=np.r_[rules.group_upper, -rules.group_lower] if groups else None,
+            A_eq=np.vstack((budget, equalities)) if equalities is not None else budget,
+            b_eq=np.r_[1.0, np.zeros(len(equalities))] if equalities is not None else [1.0],
+            bounds=list(zip(rules.lower, rules.upper, strict=True)),
+            method="highs",
+            options={"primal_feasibility_tolerance": 1e-10, "dual_feasibility_tolerance": 1e-10},
+        )
+        if result.success:
+            return OptimizationResult("optimal", result.x, {"solver": "HiGHS"})
+        return OptimizationResult(
+            "infeasible" if result.status == 2 else "sharpe_optimization_error",
+            None,
+            {"solver": "HiGHS", "reason": result.message},
+        )
+
+    def _risky_allocation(self, equalities=None):
+        # A direction is zero throughout the feasible polytope iff both its linear extrema are zero.
+        basis, _, _ = self.sharpe_sample_spectrum
+        for direction in basis:
+            for sign in (1, -1):
+                result = self._sharpe_linear_fit(sign * direction, equalities)
+                if result.weights is None or self.sharpe_has_risk(result.weights):
+                    return result
+        return OptimizationResult(
+            "undefined_sharpe",
+            None,
+            {"reason": "No feasible allocation has positive sample excess-return risk."},
+        )
+
+    def _max_sharpe(self, risk_free_rate):
+        excess = self.sharpe_mean(risk_free_rate)
+        covariance = self.sharpe_covariance
+        basis, _, _ = self.sharpe_sample_spectrum
+        if not len(basis):
+            return OptimizationResult(
+                "undefined_sharpe",
+                None,
+                {"reason": "The feasible domain has zero sample excess-return risk."},
+            )
+        mean_scale = float(np.max(np.abs(excess)))
+        normalized_excess = excess / mean_scale if mean_scale else excess
+        # Relative tolerance for signs of dimensionless excess means.
+        mean_resolution = 32 * len(excess) * np.finfo(float).eps
+        if len(basis) < len(excess):
+            null_fit = self._sharpe_linear_fit(normalized_excess, basis)
+            if null_fit.weights is not None and not self.sharpe_has_risk(null_fit.weights):
+                risky = self._risky_allocation()
+                if risky.weights is None:
+                    return risky
+                if normalized_excess @ null_fit.weights > mean_resolution:
+                    return OptimizationResult(
+                        "unbounded_sharpe",
+                        None,
+                        {
+                            "reason": (
+                                "A feasible portfolio has positive excess return "
+                                "and zero sample excess-return risk."
+                            )
+                        },
+                    )
+            elif null_fit.weights is None and null_fit.status != "infeasible":
+                return null_fit
+
+        attainable = self._solve(
+            cp.Problem(cp.Maximize(normalized_excess @ self.weights), self.rules), self.weights
+        )
         if attainable.weights is None:
             return attainable
-        if excess @ attainable.weights <= 1e-10:
-            if abs(float(excess @ attainable.weights)) <= 1e-10:
-                attainable.diagnostics["formulation"] = "zero_excess_return_boundary"
-                return attainable
-            return self._negative_sharpe(excess)
-        # Homogeneous QP: y=w/(excess'w), k=1/(excess'w). Retains ALL linear bounds.
+        best_mean = normalized_excess @ attainable.weights
+        if best_mean <= mean_resolution:
+            if best_mean >= -mean_resolution:
+                boundary = attainable
+                if not self.sharpe_has_risk(attainable.weights):
+                    boundary = self._risky_allocation(normalized_excess[None, :])
+                if boundary.weights is not None:
+                    boundary.diagnostics["formulation"] = "zero_excess_return_boundary"
+                    return boundary
+                if boundary.status != "undefined_sharpe":
+                    return boundary
+            return self._negative_sharpe(normalized_excess, covariance)
+
+        # Unit-scale mean and covariance preserve the optimal allocation.
+        covariance_scale = float(np.max(np.abs(covariance)))
+        if not covariance_scale:
+            return OptimizationResult(
+                "undefined_sharpe",
+                None,
+                {"reason": "The estimated excess-return covariance is zero."},
+            )
         y, scale = cp.Variable(len(excess)), cp.Variable(nonneg=True)
         problem = cp.Problem(
-            cp.Minimize(cp.quad_form(y, cp.psd_wrap(self.covariance))),
-            self.constraints.cvx(y, scale) + [excess @ y == 1],
+            cp.Minimize(cp.quad_form(y, cp.psd_wrap(covariance / covariance_scale))),
+            self.constraints.cvx(y, scale) + [normalized_excess @ y == 1],
         )
         result = self._solve(problem, y, normalize=True)
         result.diagnostics["formulation"] = "homogeneous_convex_qp"
+        if result.weights is not None and (
+            not self.sharpe_has_risk(result.weights)
+            or result.weights @ covariance @ result.weights <= 0
+        ):
+            return OptimizationResult(
+                "sharpe_optimization_error",
+                None,
+                dict(
+                    result.diagnostics,
+                    reason="The optimizer returned nonpositive excess-return risk.",
+                ),
+            )
         return result
 
-    def _negative_sharpe(self, excess: np.ndarray) -> OptimizationResult:
+    def _negative_sharpe(self, excess: np.ndarray, covariance: np.ndarray) -> OptimizationResult:
         # With excess'w < 0 everywhere, maximizing Sharpe is equivalent to
         # maximizing ||Sigma^(1/2)w|| / (-excess'w). Its maximum on a polytope
         # is attained at a vertex (linear-fractional image followed by a norm).
@@ -234,11 +380,10 @@ class PortfolioOptimizer:
                     continue
                 if rules.violation(w) <= 1e-9:
                     candidates.append(w)
+        candidates = [w for w in candidates if self.sharpe_has_risk(w) and w @ covariance @ w > 0]
         if not candidates:
             return OptimizationResult("vertex_enumeration_failed", None, {})
-        weights = max(
-            candidates, key=lambda w: float(excess @ w / np.sqrt(w @ self.covariance @ w))
-        )
+        weights = max(candidates, key=lambda w: float(excess @ w / np.sqrt(w @ covariance @ w)))
         rules.require_feasible(weights)
         return OptimizationResult(
             "optimal",

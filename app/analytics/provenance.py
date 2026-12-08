@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.analytics.models import TAX_METHODOLOGY, ReturnPanel
 
-ENGINE_VERSION = "4.3.0"
+ENGINE_VERSION = "4.4.0"
 
 
 def reproducible(function):

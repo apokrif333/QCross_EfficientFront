@@ -1,15 +1,26 @@
-import { useState } from "react";
+import { Fragment, useId, useState } from "react";
+import type { Data } from "plotly.js";
 import { number, percent, ticker, visibleWeights } from "../lib/display";
 import type {
   ApiRequest,
+  ConsensusSharpe,
+  ConsensusPortfolio,
   CVResult,
   Instrument,
   PairedComparison,
+  RegretAggregation,
 } from "../types";
 import PairedComparisonView from "./PairedComparisonView";
+import Plot from "./Plot";
+import ValidationWealthChart, {
+  ValidationChartButton,
+} from "./ValidationWealthChart";
 
 type Objective = ApiRequest["objective"];
 type ComparisonMethod = "train" | "consensus";
+const aggregations = ["mean", "rmse", "minimax"] as const;
+const aggregationLabels = { mean: "Mean", rmse: "RMSE", minimax: "Minimax" };
+type ConsensusAggregations = Record<RegretAggregation, ConsensusPortfolio>;
 const objectives: Record<Objective, string> = {
   gmv: "GMV",
   max_sharpe: "Max Sharpe",
@@ -25,22 +36,200 @@ const statusLabels: Record<string, string> = {
   estimation_failed: "Оценка ковариации недоступна",
   constraint_violation: "Ограничения нарушены",
   undefined_sharpe: "Sharpe не определён",
+  unbounded_sharpe: "Sharpe не имеет конечного максимума",
+  sharpe_optimization_error: "Численная ошибка оптимизации Sharpe",
+  regret_optimization_error: "Численная ошибка оптимизации Regret",
+  optimal_inaccurate: "Точность решения не подтверждена",
+  infeasible_inaccurate: "Допустимость задачи не подтверждена",
+  solver_error: "Ошибка решателя",
 };
+
+const regretMetrics = [
+  ["mean", "Mean Regret"],
+  ["rmse", "RMSE Regret"],
+  ["median", "Median Regret"],
+  ["standard_deviation", "Standard Deviation Regret"],
+  ["p5", "P5 Regret"],
+  ["p95", "P95 Regret"],
+  ["maximum", "Max Regret"],
+] as const;
+const consensusNetMetrics = [
+  ["historical_sharpe_ratio", "Historical Sharpe", number, true],
+  ["annualized_cagr", "CAGR", percent, true],
+  ["annualized_volatility", "Volatility", percent, false],
+  ["maximum_drawdown", "Maximum Drawdown", percent, false],
+  ["calmar_ratio", "Calmar", number, true],
+  ["sortino_ratio", "Sortino", number, true],
+] as const;
+
+function RegretComparison({
+  methods,
+  formatRegret,
+}: {
+  methods: ConsensusAggregations;
+  formatRegret: (value: number | null | undefined) => string;
+}) {
+  const rows = [
+    ...regretMetrics.map(([key, label]) => ({
+      label,
+      values: aggregations.map((method) => methods[method].regret?.[key]),
+      format: formatRegret,
+      higher: false,
+    })),
+    {
+      label: "Mean Model Sharpe",
+      values: aggregations.map(
+        (method) => methods[method].mean_metrics?.modeled_sharpe,
+      ),
+      format: number,
+      higher: true,
+    },
+    ...consensusNetMetrics.map(([key, label, format, higher]) => ({
+      label: `Mean ${label}`,
+      values: aggregations.map((method) => methods[method].mean_metrics?.[key]),
+      format,
+      higher,
+    })),
+  ];
+  const chart: Data[] = aggregations.map((method) => ({
+    type: "scatter",
+    mode: "lines+markers",
+    name: aggregationLabels[method],
+    x: methods[method].folds.map((fold) => fold.fold),
+    y: methods[method].folds.map((fold) =>
+      methods[method].weights ? fold.regret : null,
+    ),
+    text: methods[method].folds.map(
+      (fold) => `${fold.validation.start} — ${fold.validation.end}`,
+    ),
+    hovertemplate:
+      "Fold %{x}<br>%{text}<br>Regret %{y:.6g}<extra>%{fullData.name}</extra>",
+  }));
+  return (
+    <>
+      <h4>Сравнение методов Regret Aggregation</h4>
+      <p className="hint">
+        Средние рассчитаны по всем Validation-фолдам. Исторические показатели
+        получены из симуляции Net. Лучшие значения выделены зелёным.
+      </p>
+      <div className="table-scroll">
+        <table aria-label="Сравнение методов Regret Aggregation">
+          <thead>
+            <tr>
+              <th scope="col">Метрика</th>
+              {aggregations.map((method) => (
+                <th scope="col" key={method}>
+                  {aggregationLabels[method]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Статус</th>
+              {aggregations.map((method) => {
+                const { status, diagnostics } = methods[method];
+                return (
+                  <td key={method}>
+                    {statusLabels[status] ?? status}
+                    {typeof diagnostics.reason === "string" && (
+                      <small>{diagnostics.reason}</small>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+            {rows.map(({ label, values, format, higher }) => {
+              const eligible = (index: number) => {
+                const method = methods[aggregations[index]];
+                return (
+                  method.weights &&
+                  method.status !== "regret_optimization_error"
+                );
+              };
+              const scores = values.filter(
+                (value, index): value is number =>
+                  value != null && !!eligible(index),
+              );
+              const best = higher ? Math.max(...scores) : Math.min(...scores);
+              return (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  {values.map((value, index) => (
+                    <td key={aggregations[index]}>
+                      {value != null &&
+                      eligible(index) &&
+                      Math.abs(value - best) <=
+                        1e-10 * Math.max(1, Math.abs(best)) ? (
+                        <strong
+                          className="consensus-best"
+                          title="Лучший результат"
+                        >
+                          {format(value)}
+                        </strong>
+                      ) : (
+                        format(value)
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {aggregations.some((method) => methods[method].weights) && (
+        <Plot
+          title="Regret по Validation-фолдам"
+          data={chart}
+          height={330}
+          layout={{
+            xaxis: { title: { text: "Fold" }, dtick: 1 },
+            yaxis: { title: { text: "Regret" } },
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function SharpeDetails({ values }: { values?: ConsensusSharpe | null }) {
+  if (!values) return null;
+  const volatility = (value: number | null) =>
+    value != null && value !== 0 && Math.abs(value) < 1e-6
+      ? `${(100 * value).toExponential(2)}%`
+      : percent(value, 4);
+  return (
+    <>
+      <small>Модельная вол. {volatility(values.modeled_volatility)}</small>
+      <small>
+        Историческая вол. {volatility(values.historical_volatility)}
+      </small>
+      <small>Historical Sharpe {number(values.historical_sharpe, 4)}</small>
+    </>
+  );
+}
 
 function ConsensusPortfolioView({
   result,
   instruments,
   objective,
+  aggregation,
+  onAggregation,
 }: {
   result: CVResult;
   instruments: Instrument[];
   objective: Objective;
+  aggregation: RegretAggregation;
+  onAggregation: (value: RegretAggregation) => void;
 }) {
-  const outcome = result.cross_fold_consensus?.[objective];
+  const methods = result.consensus_aggregations?.[objective];
+  const outcome =
+    methods?.[aggregation] ?? result.cross_fold_consensus?.[objective];
   if (!outcome) return null;
   const variance = objective === "gmv" || objective === "target_return";
   const annualReturn = objective === "max_return_at_user_risk";
-  const format = (value: number | null, regret = false) =>
+  const format = (value: number | null | undefined, regret = false) =>
     annualReturn
       ? value != null && regret
         ? `${number(value * 100, 3)} п. п.`
@@ -50,23 +239,47 @@ function ConsensusPortfolioView({
     "Мой портфель",
     "Оптимум на всей истории",
     "Averaged Train Portfolio",
-    "Cross-Fold Consensus",
+    ...(methods
+      ? aggregations.map((method) => `Consensus ${aggregationLabels[method]}`)
+      : ["Cross-Fold Consensus"]),
   ];
   const weights = [
     outcome.weights_comparison.user,
     outcome.weights_comparison.full_history,
     outcome.weights_comparison.averaged_train,
-    outcome.weights,
+    ...(methods
+      ? aggregations.map((method) => methods[method].weights)
+      : [outcome.weights]),
   ];
+  const activeColumn = methods ? 3 + aggregations.indexOf(aggregation) : 3;
   const { regret, diagnostics } = outcome;
   return (
     <section className="subsection" aria-label="Cross-Fold Consensus Portfolio">
       <h3>Cross-Fold Consensus Portfolio</h3>
       <p className="hint">
-        Ретроспективная оптимизация на Validation. Все фолды имеют одинаковый
-        вес в средней ошибке. Веса фиксированы для всех фолдов.
+        Ретроспективная оптимизация на Validation. Каждый метод подбирает единые
+        целевые веса для всех фолдов.
       </p>
       <p className="hint">Цель расчёта — {objectives[objective]}</p>
+      {methods && (
+        <div className="rolling-controls">
+          <label>
+            Regret Aggregation
+            <select
+              value={aggregation}
+              onChange={(event) =>
+                onAggregation(event.target.value as RegretAggregation)
+              }
+            >
+              {aggregations.map((method) => (
+                <option key={method} value={method}>
+                  {aggregationLabels[method]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       <p role="status">
         {statusLabels[outcome.status] ?? outcome.status}
         {outcome.weights && " · Ограничения соблюдены на каждом фолде"}
@@ -74,8 +287,9 @@ function ConsensusPortfolioView({
       </p>
       {objective === "max_sharpe" && (
         <p className="hint">
-          Max Sharpe использует несколько стартовых точек. Глобальный оптимум не
-          гарантируется.
+          Модельный Sharpe показан крупным шрифтом. Волатильность и Historical
+          Sharpe рассчитаны по избыточным доходностям на указанных целевых
+          весах. Consensus ищет локальное решение с нескольких стартов.
         </p>
       )}
       {outcome.folds.some(
@@ -92,8 +306,14 @@ function ConsensusPortfolioView({
           <thead>
             <tr>
               <th scope="col">Актив</th>
-              {headings.map((label) => (
-                <th scope="col" key={label}>
+              {headings.map((label, index) => (
+                <th
+                  scope="col"
+                  key={label}
+                  aria-current={
+                    methods && index === activeColumn ? "true" : undefined
+                  }
+                >
                   {label}
                 </th>
               ))}
@@ -104,13 +324,28 @@ function ConsensusPortfolioView({
               <tr key={asset}>
                 <th scope="row">{ticker(asset, instruments)}</th>
                 {weights.map((allocation, index) => (
-                  <td key={headings[index]}>{percent(allocation?.[asset])}</td>
+                  <td
+                    key={headings[index]}
+                    className={
+                      methods && index === activeColumn
+                        ? "consensus-selected"
+                        : undefined
+                    }
+                  >
+                    {percent(allocation?.[asset])}
+                  </td>
                 ))}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {methods && (
+        <RegretComparison
+          methods={methods}
+          formatRegret={(value) => format(value, true)}
+        />
+      )}
       <h4>Модельная ошибка по фолдам</h4>
       <p className="hint">
         Единица измерения —{" "}
@@ -126,7 +361,9 @@ function ConsensusPortfolioView({
           {(
             [
               ["mean", "Средняя ошибка"],
+              ["rmse", "RMSE"],
               ["median", "Median"],
+              ["standard_deviation", "SD"],
               ["p5", "P5"],
               ["p95", "P95"],
               ["minimum", "Min"],
@@ -150,6 +387,7 @@ function ConsensusPortfolioView({
               <th scope="col">Consensus</th>
               <th scope="col">Regret</th>
               <th scope="col">Ограничения</th>
+              {methods && <th scope="col">Результаты Net</th>}
             </tr>
           </thead>
           <tbody>
@@ -161,6 +399,7 @@ function ConsensusPortfolioView({
                 </td>
                 <td>
                   {format(fold.individual_value)}
+                  <SharpeDetails values={fold.individual_sharpe} />
                   {fold.individual_value == null && (
                     <small>
                       {fold.reason ??
@@ -169,8 +408,22 @@ function ConsensusPortfolioView({
                     </small>
                   )}
                 </td>
-                <td>{format(fold.consensus_value)}</td>
-                <td>{format(fold.regret, true)}</td>
+                <td>
+                  {format(fold.consensus_value)}
+                  {objective !== "max_sharpe" && fold.consensus_sharpe && (
+                    <small>
+                      Модельный Sharpe{" "}
+                      {number(fold.consensus_sharpe.modeled_sharpe, 4)}
+                    </small>
+                  )}
+                  <SharpeDetails values={fold.consensus_sharpe} />
+                </td>
+                <td>
+                  {format(fold.regret, true)}
+                  {fold.optimization_error && (
+                    <small>{fold.optimization_error}</small>
+                  )}
+                </td>
                 <td>
                   {fold.constraint_satisfied == null
                     ? "—"
@@ -189,7 +442,19 @@ function ConsensusPortfolioView({
                       / лимит {percent(fold.volatility_limit)}
                     </small>
                   )}
+                  {fold.sharpe_warning && <small>{fold.sharpe_warning}</small>}
                 </td>
+                {methods && (
+                  <td>
+                    {fold.realized_metrics
+                      ? consensusNetMetrics.map(([key, label, formatValue]) => (
+                          <small key={key}>
+                            {label} {formatValue(fold.realized_metrics?.[key])}
+                          </small>
+                        ))
+                      : (fold.realized_error ?? "—")}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -217,7 +482,13 @@ function ValidationFolds({
   folds: CVResult["folds"];
   instruments: Instrument[];
 }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const chartId = useId();
   const showTraining = method === "train";
+  const userLabel =
+    value.user_portfolio_mode === "controlled"
+      ? "Ваш портфель под управлением"
+      : "Ваш портфель";
   return (
     <div className="table-scroll">
       <table aria-label="Сравнение по Validation-фолдам">
@@ -233,6 +504,7 @@ function ValidationFolds({
               </th>
             ))}
             <th scope="col">Статус</th>
+            <th scope="col">График</th>
           </tr>
         </thead>
         <tbody>
@@ -244,50 +516,84 @@ function ValidationFolds({
             const weights = showTraining
               ? visibleWeights(fold.weights ?? undefined)
               : [];
+            const paths = fold.wealth_log_f32;
+            const available = !!(paths?.user || paths?.optimized);
+            const expanded = selected === foldNumber && available;
             return (
-              <tr key={foldNumber}>
-                <th scope="row">{foldNumber}</th>
-                {showTraining && (
+              <Fragment key={foldNumber}>
+                <tr>
+                  <th scope="row">{foldNumber}</th>
+                  {showTraining && (
+                    <td>
+                      {training ? `${training.start} — ${training.end}` : "—"}
+                    </td>
+                  )}
                   <td>
-                    {training ? `${training.start} — ${training.end}` : "—"}
-                  </td>
-                )}
-                <td>
-                  {fold.validation
-                    ? `${fold.validation.start} — ${fold.validation.end}`
-                    : "—"}
-                </td>
-                {showTraining && (
-                  <td>
-                    {weights.length
-                      ? weights.map(([asset, weight]) => (
-                          <small key={asset}>
-                            {ticker(asset, instruments)} {percent(weight)}
-                          </small>
-                        ))
+                    {fold.validation
+                      ? `${fold.validation.start} — ${fold.validation.end}`
                       : "—"}
                   </td>
-                )}
-                {realizedMetrics.map(([key]) => {
-                  const format =
-                    key === "historical_sharpe_ratio" ? number : percent;
-                  return (
-                    <td key={key}>
-                      {format(fold.optimized?.[key])}
-                      <small>Ваш {format(fold.user?.[key])}</small>
+                  {showTraining && (
+                    <td>
+                      {weights.length
+                        ? weights.map(([asset, weight]) => (
+                            <small key={asset}>
+                              {ticker(asset, instruments)} {percent(weight)}
+                            </small>
+                          ))
+                        : "—"}
                     </td>
-                  );
-                })}
-                <td>
-                  {fold.optimized
-                    ? "Рассчитано"
-                    : (statusLabels[fold.status] ?? fold.status)}
-                  {!fold.optimized &&
-                    typeof fold.diagnostics?.reason === "string" && (
-                      <small>{fold.diagnostics.reason}</small>
-                    )}
-                </td>
-              </tr>
+                  )}
+                  {realizedMetrics.map(([key]) => {
+                    const format =
+                      key === "historical_sharpe_ratio" ? number : percent;
+                    return (
+                      <td key={key}>
+                        {format(fold.optimized?.[key])}
+                        <small>Ваш {format(fold.user?.[key])}</small>
+                      </td>
+                    );
+                  })}
+                  <td>
+                    {fold.optimized
+                      ? "Рассчитано"
+                      : (statusLabels[fold.status] ?? fold.status)}
+                    {!fold.optimized &&
+                      typeof fold.diagnostics?.reason === "string" && (
+                        <small>{fold.diagnostics.reason}</small>
+                      )}
+                  </td>
+                  <td>
+                    <ValidationChartButton
+                      label={`График капитала Validation · Fold ${foldNumber}`}
+                      available={available}
+                      expanded={expanded}
+                      chartId={chartId}
+                      onToggle={() => setSelected(expanded ? null : foldNumber)}
+                    />
+                  </td>
+                </tr>
+                {expanded && paths && (
+                  <tr>
+                    <td
+                      colSpan={realizedMetrics.length + (showTraining ? 6 : 4)}
+                      id={chartId}
+                    >
+                      <ValidationWealthChart
+                        title={`Капитал на Validation · Fold ${foldNumber}`}
+                        paths={paths}
+                        userLabel={userLabel}
+                        optimizedLabel={
+                          showTraining
+                            ? "Train → Validation"
+                            : "Cross-Fold Consensus"
+                        }
+                        period={fold.validation}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             );
           })}
         </tbody>
@@ -300,10 +606,12 @@ function CVValidationComparison({
   result,
   instruments,
   objective,
+  aggregation,
 }: {
   result: CVResult;
   instruments: Instrument[];
   objective: Objective;
+  aggregation: RegretAggregation;
 }) {
   const [method, setMethod] = useState<ComparisonMethod>("train");
   const competitors = result.validation_competitors?.[objective];
@@ -314,7 +622,9 @@ function CVValidationComparison({
         instruments={instruments}
       />
     );
-  const value = competitors[method];
+  const comparison =
+    method === "consensus" && aggregation !== "mean" ? aggregation : method;
+  const value = competitors[comparison];
   return (
     <PairedComparisonView
       value={value}
@@ -341,11 +651,21 @@ function CVValidationComparison({
       {value && (
         <p className="hint">
           По каждому фолду указаны реализованные метрики Net конкурента и вашего
-          портфеля.
+          портфеля. Столбец «График» раскрывает кривые капитала за период
+          Validation.
         </p>
       )}
+      {value?.results.some((row) => row.user || row.optimized) &&
+        !value.results.some(
+          (row) => row.wealth_log_f32?.user || row.wealth_log_f32?.optimized,
+        ) && (
+          <p className="hint">
+            Кривые капитала появятся после нового расчёта Cross-Validation.
+          </p>
+        )}
       {value && (
         <ValidationFolds
+          key={`${objective}-${comparison}`}
           value={value}
           method={method}
           folds={result.folds}
@@ -363,10 +683,15 @@ export function CVConsensusResults({
   result: CVResult;
   instruments: Instrument[];
 }) {
-  const props = { result, instruments, objective: result.objective ?? "gmv" };
+  const [selected, setSelected] = useState<RegretAggregation>("mean");
+  const objective = result.objective ?? "gmv";
+  const aggregation = result.consensus_aggregations?.[objective]
+    ? selected
+    : "mean";
+  const props = { result, instruments, objective, aggregation };
   return (
     <>
-      <ConsensusPortfolioView {...props} />
+      <ConsensusPortfolioView {...props} onAggregation={setSelected} />
       <CVValidationComparison {...props} />
     </>
   );

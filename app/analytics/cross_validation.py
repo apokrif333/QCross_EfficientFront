@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from app.analytics.bootstrap_metrics import simulation_metrics
-from app.analytics.consensus import ValidationMarket, fit_consensus, unsuccessful
+from app.analytics.consensus import ValidationMarket, fit_consensus_methods, unsuccessful
 from app.analytics.constraints import user_allocation
 from app.analytics.efficiency_distance import efficiency_distance, summarize_distances
 from app.analytics.estimators import estimate_covariance
@@ -130,7 +130,8 @@ def _consensus_result(
             else np.full(len(indices), (1 + risk_free_rate) ** (1 / 12) - 1)
         )
         fees = panel.path_options(indices)
-        metrics = fold.get("paired_comparison", {}).get("user")
+        train_comparison = fold.get("paired_comparison", {})
+        metrics = train_comparison.get("user")
         risk_error = None
         budget = None
         requires_budget = objective == "max_return_at_user_risk"
@@ -140,7 +141,8 @@ def _consensus_result(
                     metrics = simulation_metrics(
                         compare_controls(panel, user_weights, indices, record_history=False)[
                             "controlled"
-                        ]
+                        ],
+                        include_wealth=include_paired,
                     )
                 if requires_budget:
                     budget = metrics["annualized_volatility"]
@@ -150,7 +152,7 @@ def _consensus_result(
                 risk_error = str(exc)
         elif user is not None and include_paired and metrics is None:
             try:
-                metrics = validation_metrics(values, user, path_rf, **fees)
+                metrics = validation_metrics(values, user, path_rf, include_wealth=True, **fees)
             except (AnalyticsError, np.linalg.LinAlgError) as exc:
                 risk_error = str(exc)
         fold_inputs.append((values, path_rf, fees, metrics, risk_error))
@@ -162,15 +164,19 @@ def _consensus_result(
                 )
             estimate = estimate_covariance(values, method, folds=cv_folds, target=target)
             differential, sharpe_error = {}, None
-            if objective == "max_sharpe":
-                try:
-                    differential = differential_moments(
-                        values, risk_free, method, folds=cv_folds, target=target
-                    )
-                except (AnalyticsError, np.linalg.LinAlgError) as exc:
-                    sharpe_error = str(exc)
+            try:
+                differential = differential_moments(
+                    values, risk_free, method, folds=cv_folds, target=target
+                )
+            except (AnalyticsError, np.linalg.LinAlgError) as exc:
+                sharpe_error = str(exc)
             engine = PortfolioOptimizer(
-                values.mean(0) * 12, estimate.matrix * 12, constraints, **differential
+                values.mean(0) * 12,
+                estimate.matrix * 12,
+                constraints,
+                returns=values,
+                covariance_estimate=estimate,
+                **differential,
             )
             markets.append(
                 ValidationMarket(engine, estimate.parameters, budget, sharpe_error, risk_error)
@@ -183,39 +189,88 @@ def _consensus_result(
             dict(zip(panel.assets, weights.tolist(), strict=True)) if weights is not None else None
         )
 
-    fit, rows, regret = fit_consensus(
+    fits = fit_consensus_methods(
         markets,
         objective,
         risk_free_rate=risk_free_rate,
         target_return=target_return,
         user_weights=user,
     )
+    reports, comparisons = {}, {}
+    for aggregation, (fit, rows, regret) in fits.items():
+        report, paired = _evaluate_consensus_paths(
+            fit, rows, regret, panel, folds, fold_inputs, user, user_weights, include_paired
+        )
+        report["weights_comparison"] = {
+            "user": weights_dict(user),
+            "full_history": weights_dict(original_weights),
+            "averaged_train": ensemble["weights"] if ensemble is not None else None,
+        }
+        reports[aggregation] = report
+        comparisons[aggregation] = paired
+    return reports, comparisons
+
+
+CONSENSUS_NET_METRICS = (
+    "historical_sharpe_ratio",
+    "annualized_cagr",
+    "annualized_volatility",
+    "maximum_drawdown",
+    "calmar_ratio",
+    "sortino_ratio",
+)
+
+
+def _evaluate_consensus_paths(
+    fit, rows, regret, panel, folds, fold_inputs, user, user_weights, include_paired
+):
     report = {
         "evaluation": "retrospective_validation_optimization",
         "status": fit.status,
         "diagnostics": fit.diagnostics,
         "regret": regret,
-        "weights": weights_dict(fit.weights),
-        "weights_comparison": {
-            "user": weights_dict(user),
-            "full_history": weights_dict(original_weights),
-            "averaged_train": ensemble["weights"] if ensemble is not None else None,
-        },
+        "weights": dict(zip(panel.assets, fit.weights.tolist(), strict=True))
+        if fit.weights is not None
+        else None,
         "folds": [
             {**row, "fold": fold["fold"], "validation": fold["validation"]}
             for row, fold in zip(rows, folds, strict=True)
         ],
     }
-    paired = None
-    if user is not None and include_paired:
-        rows = []
-        for fold, (values, rf, fees, metrics, error) in zip(folds, fold_inputs, strict=True):
+    compare = user is not None and include_paired
+    records = []
+    for fold, row, (values, rf, fees, metrics, error) in zip(
+        folds, report["folds"], fold_inputs, strict=True
+    ):
+        optimized = None
+        if fit.weights is not None:
             try:
-                if error is not None:
-                    raise AnalyticsError(error)
-                record = compare_validation(
-                    values, rf, user, fit, panel.assets, user_metrics=metrics, **fees
+                optimized = validation_metrics(
+                    values, fit.weights, rf, include_wealth=compare, **fees
                 )
+                row["realized_metrics"] = {key: optimized[key] for key in CONSENSUS_NET_METRICS}
+            except (AnalyticsError, np.linalg.LinAlgError) as exc:
+                row["realized_error"] = str(exc)
+        if compare:
+            try:
+                problem = error or row.get("realized_error")
+                if problem is not None:
+                    raise AnalyticsError(problem)
+                record = compare_validation(
+                    values,
+                    rf,
+                    user,
+                    fit,
+                    panel.assets,
+                    user_metrics=metrics,
+                    optimized_metrics=optimized,
+                    include_wealth=True,
+                    **fees,
+                )
+                train_paths = fold.get("paired_comparison", {}).get("wealth_log_f32", {})
+                user_wealth = train_paths.get("user")
+                if user_wealth is not None:
+                    record.setdefault("wealth_log_f32", {})["user"] = user_wealth
             except (AnalyticsError, np.linalg.LinAlgError) as exc:
                 record = {"status": "failed", "diagnostics": {"reason": str(exc)}}
             record.update(
@@ -223,13 +278,34 @@ def _consensus_result(
                 validation=fold["validation"],
                 user_portfolio_mode="controlled" if panel.controls_enabled else "passive",
             )
-            rows.append(record)
-        paired = {
-            **summarize(rows, metrics=JOINED_METRICS),
+            records.append(record)
+
+    def complete_mean(values):
+        return float(np.mean(values)) if values and all(v is not None for v in values) else None
+
+    report["mean_metrics"] = {
+        "modeled_sharpe": complete_mean(
+            [row.get("consensus_sharpe", {}).get("modeled_sharpe") for row in report["folds"]]
+        )
+        if fit.weights is not None
+        else None,
+        **{
+            key: complete_mean(
+                [row.get("realized_metrics", {}).get(key) for row in report["folds"]]
+            )
+            for key in CONSENSUS_NET_METRICS
+        },
+    }
+    paired = (
+        {
+            **summarize(records, metrics=JOINED_METRICS),
             "evaluation": "retrospective_validation_optimization",
             "user_weights": user_weights,
             "user_portfolio_mode": "controlled" if panel.controls_enabled else "passive",
         }
+        if compare
+        else None
+    )
     return report, paired
 
 
@@ -261,7 +337,14 @@ def analyze_cross_validation(
         original_risk = compare_controls(panel, user_weights, record_history=False)["controlled"][
             "net"
         ]["annualized_volatility"]
-    original_engine = PortfolioOptimizer(mean, covariance, constraints, **panel.differential)
+    original_engine = PortfolioOptimizer(
+        mean,
+        covariance,
+        constraints,
+        returns=panel.values,
+        covariance_estimate=estimate,
+        **panel.differential,
+    )
     original = original_engine.optimize(
         objective, risk_free_rate, target_return, fixed_user_weights, user_risk_limit=original_risk
     )
@@ -310,7 +393,12 @@ def analyze_cross_validation(
                 target=options.get("shrinkage_target", "identity"),
             )
             training_engine = PortfolioOptimizer(
-                training_mean, training_covariance, constraints, **differential
+                training_mean,
+                training_covariance,
+                constraints,
+                returns=train_values,
+                covariance_estimate=training_estimate,
+                **differential,
             )
             result = training_engine.optimize(
                 objective,
@@ -348,6 +436,9 @@ def analyze_cross_validation(
                     risk_free_rate,
                     risk_free_returns=training_rf,
                     differential=differential,
+                    sharpe_covariance=training_engine.sharpe_covariance
+                    if objective == "max_sharpe"
+                    else None,
                     simulation_options=panel.path_options(training),
                 )
                 from app.analytics.portfolio_simulator import simulate_portfolio
@@ -463,7 +554,9 @@ def analyze_cross_validation(
                 if controls_enabled:
                     comparison = compare_controls(panel, user_weights, validation)
                     fold["portfolio_controls"] = comparison
-                    validation_user_metrics = simulation_metrics(comparison["controlled"])
+                    validation_user_metrics = simulation_metrics(
+                        comparison["controlled"], include_wealth=True
+                    )
                 fold["paired_comparison"] = compare_validation(
                     validation_values,
                     rf,
@@ -471,9 +564,10 @@ def analyze_cross_validation(
                     trained,
                     panel.assets,
                     user_metrics=validation_user_metrics,
-                    optimized_metrics=simulation_metrics(validation_path)
+                    optimized_metrics=simulation_metrics(validation_path, include_wealth=True)
                     if validation_path is not None and trained.weights is not None
                     else None,
+                    include_wealth=True,
                     **panel.path_options(validation),
                 )
             except Exception as exc:
@@ -562,12 +656,29 @@ def analyze_cross_validation(
         "covariance_diagnostics": estimate.diagnostics,
         "period": period_description(panel, np.arange(len(panel.values))),
         "source_metadata": panel.metadata,
-        "original": describe(original, panel, mean, covariance, risk_free_rate),
+        "original": describe(
+            original,
+            panel,
+            mean,
+            covariance,
+            risk_free_rate,
+            sharpe_covariance=original_engine.sharpe_covariance
+            if objective == "max_sharpe"
+            else None,
+        ),
         "folds": fold_results,
         "paired_comparison": paired_summary,
-        "cross_fold_consensus": {objective: consensus},
+        "cross_fold_consensus": {objective: consensus["mean"]},
+        "consensus_aggregations": {objective: consensus},
         "validation_competitors": (
-            {objective: {"train": paired_summary, "consensus": consensus_summary}}
+            {
+                objective: {
+                    "train": paired_summary,
+                    "consensus": consensus_summary["mean"],
+                    "rmse": consensus_summary["rmse"],
+                    "minimax": consensus_summary["minimax"],
+                }
+            }
             if paired_enabled
             else {}
         ),

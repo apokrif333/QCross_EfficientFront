@@ -1,5 +1,6 @@
 import time
 from base64 import b64decode
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ from app.analytics.cross_validation import analyze_cross_validation
 from app.analytics.models import AnalyticsError, OptimizationResult, ReturnPanel
 from app.analytics.optimizer import PortfolioOptimizer
 from app.analytics.paired_comparison import compare_validation, summarize, validation_metrics
-from app.analytics.splitting import bootstrap_folds
+from app.analytics.splitting import bootstrap_folds, validate_cv_configuration
 from app.ingestion.lazyportfolio.macro_service import refresh
 from app.main import create_app
 from tests.analytics.test_api import wait_result
@@ -135,6 +136,36 @@ def test_zero_sharpe_denominator_and_delta_drawdown(panel):
     assert summary["win_frequencies"]["higher_sharpe"]["denominator"] == 0
 
 
+def test_cv_wealth_paths_match_the_net_validation_simulations(panel):
+    panel = replace(
+        panel,
+        risk_free_returns=np.full(len(panel.values), 0.002),
+        simulation_options={"transaction_fee_rate": 0.002, "capital_gains_tax_rate": 0.1},
+    )
+    result = analyze_cross_validation(panel, user_weights=USER)
+    comparison = result["validation_competitors"]["gmv"]
+    splits = validate_cv_configuration(
+        len(panel.values), 4, portfolio=True, covariance_method="sample"
+    )
+    for (_, indices), train, consensus in zip(
+        splits, comparison["train"]["results"], comparison["consensus"]["results"], strict=True
+    ):
+        assert train["wealth_log_f32"]["user"] == consensus["wealth_log_f32"]["user"]
+        for record in (train, consensus):
+            for key, weights in (("user", USER), ("optimized", record["weights"])):
+                assert "net_wealth" not in record[key]
+                expected = validation_metrics(
+                    panel.values[indices],
+                    [weights[asset] for asset in panel.assets],
+                    panel.risk_free_returns[indices],
+                    include_wealth=True,
+                    **panel.path_options(indices),
+                )
+                logs = np.frombuffer(b64decode(record["wealth_log_f32"][key]), dtype="<f4")
+                assert len(logs) == record["validation"]["observations"] + 1
+                np.testing.assert_allclose(np.exp(logs), expected["net_wealth"], rtol=2e-6)
+
+
 def test_drawdown_frequencies_exclude_failed_and_missing_and_handle_ties():
     records = [
         {"optimized": {}, "differences": {"delta_max_drawdown": drawdown, "delta_cagr": cagr}}
@@ -195,9 +226,12 @@ def test_paired_jobs_and_new_objective(panel, settings, session_factory, basis):
                 frequencies = result["paired_comparison"]["win_frequencies"]
                 assert frequencies["higher_cagr_no_higher_drawdown"]["denominator"] == 4
                 assert "lower_annualized_total_costs" not in frequencies
-                assert ("wealth_log_f32" in result["paired_comparison"]["results"][0]) == (
-                    endpoint == "bootstrap"
-                )
+                assert "wealth_log_f32" in result["paired_comparison"]["results"][0]
+                if endpoint == "cross-validation":
+                    pair = result["validation_competitors"]["max_return_at_user_risk"]
+                    train_path = pair["train"]["results"][0]["wealth_log_f32"]["user"]
+                    consensus_path = pair["consensus"]["results"][0]["wealth_log_f32"]["user"]
+                    assert train_path == consensus_path
         invalid = {**body, "bootstrap_iterations": 3}
         assert client.post("/api/v1/analytics/bootstrap", json=invalid).status_code == 202
         invalid = {**body, "asset_constraints": {"1": {"max": 0.2}}}

@@ -352,6 +352,13 @@ class FoldRead(BaseModel):
     diagnostics: dict[str, Any]
 
 
+class ConsensusSharpeRead(BaseModel):
+    modeled_volatility: float
+    historical_volatility: float | None
+    modeled_sharpe: float | None
+    historical_sharpe: float | None
+
+
 class ConsensusFoldRead(BaseModel):
     fold: int
     validation: dict[str, Any]
@@ -368,6 +375,12 @@ class ConsensusFoldRead(BaseModel):
     risk_budget_source: str | None = None
     covariance_parameters: dict[str, Any] | None = None
     reason: str | None = None
+    individual_sharpe: ConsensusSharpeRead | None = None
+    consensus_sharpe: ConsensusSharpeRead | None = None
+    sharpe_warning: str | None = None
+    optimization_error: str | None = None
+    realized_metrics: dict[str, float | None] | None = None
+    realized_error: str | None = None
 
 
 class ConsensusPortfolioRead(BaseModel):
@@ -377,6 +390,7 @@ class ConsensusPortfolioRead(BaseModel):
     status: str
     diagnostics: dict[str, Any]
     regret: dict[str, float] | None
+    mean_metrics: dict[str, float | None] | None = None
     folds: list[ConsensusFoldRead]
 
 
@@ -397,6 +411,9 @@ class CrossValidationResult(AnalyticsResultBase):
     ensemble: PortfolioRead | None
     stability: dict[str, Any] | None
     cross_fold_consensus: dict[Objective, ConsensusPortfolioRead] | None = None
+    consensus_aggregations: (
+        dict[Objective, dict[Literal["mean", "rmse", "minimax"], ConsensusPortfolioRead]] | None
+    ) = None
     validation_competitors: dict[Objective, dict[str, dict[str, Any]]] | None = None
 
 

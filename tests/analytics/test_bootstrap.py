@@ -10,7 +10,7 @@ from app.analytics.bootstrap import (
 )
 from app.analytics.constraints import build_constraints
 from app.analytics.estimators import estimate_covariance
-from app.analytics.models import OptimizationResult
+from app.analytics.models import AnalyticsError, OptimizationResult
 from app.analytics.optimizer import PortfolioOptimizer
 from app.analytics.splitting import bootstrap_folds
 
@@ -284,8 +284,11 @@ def test_individual_failures_and_95_percent_gate(panel, monkeypatch, failures, e
     assert (output["stability"] is None) == (expected == "incomplete")
 
 
-def test_estimator_failure_is_recorded_for_every_objective(panel):
-    panel.returns["2"] = panel.returns["1"]
+def test_estimator_failure_is_recorded_for_every_objective(panel, monkeypatch):
+    def fail(values):
+        raise AnalyticsError("Injected nonlinear covariance failure")
+
+    monkeypatch.setattr("app.analytics.estimators.nonlinear_covariance", fail)
     result = analyze_bootstrap(panel, bootstrap_iterations=3, covariance_method="nonlinear")
     assert result["status"] == "incomplete"
     for output in result["objectives"].values():

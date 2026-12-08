@@ -4,12 +4,23 @@ import {
   compareCalculations,
   compatible,
   createSnapshot,
+  needsRiskRecalculation,
   parseSnapshot,
 } from "../lib/snapshot";
 import { instruments, saved } from "./fixtures";
 import type { FrontierResult } from "../types";
 
 describe("full calculation snapshots", () => {
+  it("flags archived Sharpe calculations and prevents mixing estimator versions", () => {
+    const archived = saved();
+    archived.result.reproducibility.engine.version = "4.3.0";
+    const current = structuredClone(archived);
+    current.result.reproducibility.engine.version = "4.4.0";
+    expect(needsRiskRecalculation(archived)).toBe(true);
+    expect(needsRiskRecalculation(current)).toBe(false);
+    expect(compatible(archived, current)).toBe(false);
+    expect(compatible(current, structuredClone(current))).toBe(true);
+  });
   it("round-trips user allocations, numbered groups and reference portfolio metrics", () => {
     const record = saved();
     const result = record.result as FrontierResult;

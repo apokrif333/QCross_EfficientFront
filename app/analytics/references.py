@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from app.analytics.estimators import estimate_covariance
+from app.analytics.estimators import centered_returns, estimate_covariance
 from app.analytics.models import AnalyticsError
 
 
@@ -49,9 +49,14 @@ def differential_moments(
             )
             matrix = np.zeros((values.shape[1], values.shape[1]))
             matrix[np.ix_(active, active)] = sub.matrix
+            raw = None
+            if sub.unregularized is not None:
+                raw = np.zeros_like(matrix)
+                raw[np.ix_(active, active)] = sub.unregularized
             estimate = replace(
                 sub,
                 matrix=matrix,
+                unregularized=raw,
                 diagnostics={
                     **sub.diagnostics,
                     "zero_differential_columns": np.flatnonzero(~active).tolist(),
@@ -61,6 +66,7 @@ def differential_moments(
             "differential_mean": differential.mean(0) * 12,
             "differential_covariance": estimate.matrix * 12,
             "differential_estimate": estimate,
+            "differential_returns": differential,
         }
     estimate = estimate_covariance(
         differential, method, folds=folds, target=target, fixed_parameters=fixed_parameters
@@ -69,19 +75,28 @@ def differential_moments(
         "differential_mean": differential.mean(0) * 12,
         "differential_covariance": estimate.matrix * 12,
         "differential_estimate": estimate,
+        "differential_returns": differential,
     }
 
 
 def sharpe_metrics(weights, values, risk_free, mean, covariance):
-    differences = values @ weights - risk_free
-    deviation = float(differences.std(ddof=1))
+    excess_returns = values - np.asarray(risk_free)[:, None]
+    differences = excess_returns @ weights
+    centered = centered_returns(excess_returns)
+    sample_norm = np.linalg.norm(centered @ weights)
+    resolution = (
+        np.finfo(float).eps
+        * max(centered.shape)
+        * np.linalg.norm(centered)
+        * np.linalg.norm(weights)
+    )
+    has_risk = sample_norm > resolution
+    deviation = float(sample_norm / np.sqrt(len(values) - 1))
     modeled = float(np.sqrt(max(0, weights @ covariance @ weights)))
     return {
-        "sharpe_ratio": float(weights @ mean / modeled)
-        if modeled > 1e-10 and deviation > 1e-12
-        else None,
+        "sharpe_ratio": float(weights @ mean / modeled) if modeled > 0 and has_risk else None,
         "historical_sharpe_ratio": float(np.sqrt(12) * differences.mean() / deviation)
-        if deviation > 1e-12
+        if has_risk
         else None,
         "risk_free_mean_return": float(np.mean(risk_free) * 12),
     }

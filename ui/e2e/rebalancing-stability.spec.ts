@@ -144,6 +144,9 @@ test("stability lab prepares both samples and refreshes analysis after a fee cha
     .getByRole("spinbutton", { name: "Аллокация 2", exact: true })
     .fill("40");
   await page
+    .getByRole("spinbutton", { name: "Аллокация 3", exact: true })
+    .fill("0");
+  await page
     .getByRole("button", { name: "Rebalancing Optimization", exact: true })
     .click();
   const lab = page.getByRole("region", { name: "Rebalancing Stability Lab" });

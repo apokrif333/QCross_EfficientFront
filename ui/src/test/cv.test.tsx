@@ -12,9 +12,19 @@ import {
   type CVResult,
   type PairedComparison,
 } from "../types";
+import type { PlotProps } from "../components/Plot";
+
+const plots = vi.hoisted(() => vi.fn());
+vi.mock("../components/Plot", () => ({
+  default: (props: PlotProps) => {
+    plots(props);
+    return <div role="img" aria-label={props.title} />;
+  },
+}));
 
 afterEach(() => {
   cleanup();
+  plots.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -139,6 +149,79 @@ it("rejects odd K before submitting an API job", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("opens and closes the selected fold's calendar-dated chart for either competitor", async () => {
+  function encode(wealth: number[]) {
+    const bytes = new Uint8Array(wealth.length * 4);
+    const view = new DataView(bytes.buffer);
+    wealth.forEach((value, i) => view.setFloat32(i * 4, Math.log(value), true));
+    return btoa(String.fromCharCode(...bytes));
+  }
+  function comparison(last: number): PairedComparison {
+    return {
+      valid_count: 1,
+      failed_count: 1,
+      requested_comparisons: 2,
+      differences: {},
+      win_frequencies: {},
+      results: [
+        {
+          fold: 1,
+          status: "optimal",
+          validation: { start: "2019-12", end: "2020-01", observations: 2 },
+          wealth_log_f32: {
+            user: encode([1, 1.1, 1.2]),
+            optimized: encode([1, 1.3, last]),
+          },
+        },
+        { fold: 2, status: "failed" },
+      ],
+    };
+  }
+  const result = {
+    assets: ["1", "2"],
+    objective: "gmv",
+    folds: [],
+    validation_competitors: {
+      gmv: { train: comparison(1.4), consensus: comparison(1.5) },
+    },
+  } as unknown as CVResult;
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(<CVConsensusResults result={result} instruments={[]} />);
+  const button = () => screen.getByRole("button", { name: /График.*Fold 1/ });
+  const chart = () => screen.queryByRole("img", { name: /Капитал.*Fold 1/ });
+  const chartData = () => (plots.mock.lastCall?.[0] as PlotProps).data;
+  expect(screen.getByRole("button", { name: /График.*Fold 2/ })).toBeDisabled();
+  expect(chart()).not.toBeInTheDocument();
+  await userEvent.click(button());
+  expect(chart()).toBeVisible();
+  expect(button()).toHaveAttribute("aria-expanded", "true");
+  expect(chartData()[0]).toMatchObject({
+    name: "Ваш портфель",
+    x: ["2019-11", "2019-12", "2020-01"],
+    y: [1, expect.closeTo(1.1), expect.closeTo(1.2)],
+  });
+  expect(chartData()[1]).toMatchObject({
+    name: "Train → Validation",
+    y: [1, expect.closeTo(1.3), expect.closeTo(1.4)],
+  });
+  await userEvent.click(button());
+  expect(chart()).not.toBeInTheDocument();
+  await userEvent.click(button());
+  await userEvent.selectOptions(
+    screen.getByLabelText("Конкурент на Validation"),
+    "consensus",
+  );
+  expect(chart()).not.toBeInTheDocument();
+  await userEvent.click(button());
+  expect(chart()).toBeVisible();
+  expect(chartData()[1]).toMatchObject({
+    name: "Cross-Fold Consensus",
+    y: [1, expect.closeTo(1.3), expect.closeTo(1.5)],
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("uses the saved CV objective for both competitors and shows training details only on Train", async () => {
   function report(weights: Record<string, number>): ConsensusPortfolio {
     return {
@@ -234,9 +317,10 @@ it("uses the saved CV objective for both competitors and shows training details 
     <CVConsensusResults result={result} instruments={[]} />,
   );
   const method = screen.getByLabelText("Конкурент на Validation");
-  const comparisonTable = within(
-    screen.getByRole("table", { name: "Сравнение по Validation-фолдам" }),
-  );
+  const comparisonTable = () =>
+    within(
+      screen.getByRole("table", { name: "Сравнение по Validation-фолдам" }),
+    );
   const weightsTable = within(
     screen.getByRole("table", { name: "Сравнение весов Consensus" }),
   );
@@ -244,26 +328,26 @@ it("uses the saved CV objective for both competitors and shows training details 
   expect(screen.getAllByRole("combobox")).toHaveLength(1);
   expect(screen.getByText("Цель расчёта — GMV")).toBeVisible();
   expect(weightsTable.getByText("20.00%")).toBeVisible();
-  expect(comparisonTable.getByText("8.00%")).toBeVisible();
+  expect(comparisonTable().getByText("8.00%")).toBeVisible();
   expect(
-    comparisonTable
+    comparisonTable()
       .getAllByRole("columnheader")
       .slice(0, 4)
       .map((header) => header.textContent),
   ).toEqual(["Fold", "Обучение", "Validation", "Веса"]);
-  expect(comparisonTable.getByText("1945-05 — 2026-11")).toBeVisible();
-  const firstWeight = comparisonTable.getByText("1 30.00%", {
+  expect(comparisonTable().getByText("1945-05 — 2026-11")).toBeVisible();
+  const firstWeight = comparisonTable().getByText("1 30.00%", {
     selector: "small",
   });
   expect(firstWeight).toBeVisible();
   expect(firstWeight.nextElementSibling).toHaveTextContent("2 70.00%");
   await userEvent.selectOptions(method, "consensus");
-  expect(comparisonTable.getByText("3.00%")).toBeVisible();
+  expect(comparisonTable().getByText("3.00%")).toBeVisible();
   expect(
-    comparisonTable.queryByRole("columnheader", { name: "Обучение" }),
+    comparisonTable().queryByRole("columnheader", { name: "Обучение" }),
   ).not.toBeInTheDocument();
   expect(
-    comparisonTable.queryByRole("columnheader", { name: "Веса" }),
+    comparisonTable().queryByRole("columnheader", { name: "Веса" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByText("8.00%")).not.toBeInTheDocument();
   expect(
@@ -291,6 +375,129 @@ it("uses the saved CV objective for both competitors and shows training details 
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("switches the active Consensus allocation, fold metrics and comparison without a request", async () => {
+  const validation = { start: "2020-01", end: "2024-12", observations: 60 };
+  function report(
+    weight: number,
+    value: number,
+    regret: number,
+  ): ConsensusPortfolio {
+    return {
+      evaluation: "retrospective_validation_optimization",
+      status: "optimal",
+      weights: { "1": weight, "2": 1 - weight },
+      weights_comparison: {
+        user: null,
+        full_history: null,
+        averaged_train: null,
+      },
+      diagnostics: {},
+      regret: {
+        mean: regret,
+        median: regret,
+        p5: regret,
+        p95: regret,
+        minimum: regret,
+        maximum: regret,
+        standard_deviation: 0,
+        rmse: regret,
+      },
+      mean_metrics: { annualized_cagr: weight / 10 },
+      folds: [
+        {
+          fold: 1,
+          validation,
+          individual_status: "optimal",
+          individual_value: 0.01,
+          consensus_value: value,
+          regret,
+          constraint_satisfied: true,
+          realized_metrics: { annualized_cagr: weight / 10 },
+        },
+      ],
+    };
+  }
+  function comparison(cagr: number): PairedComparison {
+    return {
+      valid_count: 1,
+      failed_count: 0,
+      requested_comparisons: 1,
+      differences: {},
+      win_frequencies: {},
+      results: [
+        {
+          fold: 1,
+          validation,
+          status: "optimal",
+          user: { annualized_cagr: 0.01 },
+          optimized: { annualized_cagr: cagr },
+        },
+      ],
+    };
+  }
+  const result = {
+    assets: ["1", "2"],
+    objective: "gmv",
+    folds: [],
+    consensus_aggregations: {
+      gmv: {
+        mean: report(0.2, 0.023, 0.013),
+        rmse: report(0.4, 0.024, 0.014),
+        minimax: report(0.6, 0.025, 0.015),
+      },
+    },
+    validation_competitors: {
+      gmv: {
+        train: comparison(0.07),
+        consensus: comparison(0.02),
+        rmse: comparison(0.04),
+        minimax: comparison(0.06),
+      },
+    },
+  } as unknown as CVResult;
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(<CVConsensusResults result={result} instruments={[]} />);
+  const aggregation = screen.getByLabelText("Regret Aggregation");
+  const table = (name: string) => within(screen.getByRole("table", { name }));
+  const weights = table("Сравнение весов Consensus");
+  const model = table("Ошибка Consensus по Validation-фолдам");
+  const paired = () => table("Сравнение по Validation-фолдам");
+  expect(aggregation).toHaveValue("mean");
+  expect(
+    weights.getByRole("columnheader", { name: "Consensus Mean" }),
+  ).toHaveAttribute("aria-current", "true");
+  const summary = table("Сравнение методов Regret Aggregation");
+  expect(
+    within(summary.getByRole("row", { name: /Mean CAGR/ })).getByTitle(
+      "Лучший результат",
+    ),
+  ).toHaveTextContent("6.00%");
+  expect(
+    plots.mock.calls
+      .find(([plot]) => plot.title === "Regret по Validation-фолдам")?.[0]
+      .data.map((trace: { name: string }) => trace.name),
+  ).toEqual(["Mean", "RMSE", "Minimax"]);
+  await userEvent.selectOptions(aggregation, "rmse");
+  expect(
+    weights.getByRole("columnheader", { name: "Consensus RMSE" }),
+  ).toHaveAttribute("aria-current", "true");
+  expect(model.getByText("CAGR 4.00%")).toBeVisible();
+  expect(paired().getByText("7.00%")).toBeVisible();
+  await userEvent.selectOptions(
+    screen.getByLabelText("Конкурент на Validation"),
+    "consensus",
+  );
+  expect(paired().getByText("4.00%")).toBeVisible();
+  await userEvent.selectOptions(aggregation, "minimax");
+  expect(model.getByText("CAGR 6.00%")).toBeVisible();
+  expect(paired().getByText("6.00%")).toBeVisible();
+  expect(
+    weights.getByRole("columnheader", { name: "Consensus Minimax" }),
+  ).toHaveAttribute("aria-current", "true");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("shows the target return field only for the Target Return objective in CV", () => {
   const props = {
     instruments: [],
@@ -311,4 +518,54 @@ it("shows the target return field only for the Target Return objective in CV", (
     <Settings {...props} value={{ ...value, objective: "target_return" }} />,
   );
   expect(screen.getByLabelText(label)).toHaveValue(8);
+});
+
+it("shows both Sharpe denominators and an optimization error on the affected fold", () => {
+  const result = {
+    assets: ["1", "2"],
+    objective: "max_sharpe",
+    cross_fold_consensus: {
+      max_sharpe: {
+        evaluation: "retrospective_validation_optimization",
+        status: "sharpe_optimization_error",
+        weights: null,
+        weights_comparison: {
+          user: null,
+          full_history: null,
+          averaged_train: null,
+        },
+        diagnostics: {},
+        regret: null,
+        folds: [
+          {
+            fold: 1,
+            validation: { start: "1944-07", end: "1949-12", observations: 66 },
+            individual_status: "optimal",
+            individual_value: 0.8,
+            consensus_value: 1.0,
+            regret: -0.2,
+            constraint_satisfied: true,
+            individual_sharpe: {
+              modeled_volatility: 0.1,
+              historical_volatility: 0.08,
+              modeled_sharpe: 0.8,
+              historical_sharpe: 1,
+            },
+            optimization_error: "Candidate exceeded the fold maximum.",
+          },
+        ],
+      },
+    },
+  } as CVResult;
+  render(<CVConsensusResults result={result} instruments={[]} />);
+  const table = within(
+    screen.getByRole("table", {
+      name: "Ошибка Consensus по Validation-фолдам",
+    }),
+  );
+  expect(table.getByText("Модельная вол. 10.0000%")).toBeVisible();
+  expect(table.getByText("Историческая вол. 8.0000%")).toBeVisible();
+  expect(table.getByText("Historical Sharpe 1.0000")).toBeVisible();
+  expect(table.getByText("-0.2000")).toBeVisible();
+  expect(table.getByText("Candidate exceeded the fold maximum.")).toBeVisible();
 });

@@ -793,6 +793,14 @@ details {
   margin: 16px 0;
 }
 
+.consensus-selected {
+  background: var(--panel-label);
+}
+
+.consensus-best {
+  color: #167344;
+}
+
 .calendar-returns-heading {
   display: flex;
   flex-wrap: wrap;

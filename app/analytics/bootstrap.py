@@ -238,11 +238,17 @@ def _fit_bootstrap_fold(
             "differential_mean": (values.mean(0) - training_rf[0]) * 12,
             "differential_covariance": estimate.matrix * 12,
             "differential_estimate": estimate,
+            "differential_returns": values - training_rf[0],
         }
     else:
         differential = differential_moments(values, training_rf, method, **settings)
     engine = PortfolioOptimizer(
-        values.mean(0) * 12, estimate.matrix * 12, constraints, **differential
+        values.mean(0) * 12,
+        estimate.matrix * 12,
+        constraints,
+        returns=values,
+        covariance_estimate=estimate,
+        **differential,
     )
     covariance = {
         "covariance_parameters": _compact_parameters(estimate.parameters),

@@ -38,6 +38,7 @@ import {
   effectiveRequest,
   createSnapshot,
   downloadJson,
+  needsRiskRecalculation,
   parseSnapshot,
   stable,
   type Comparison,
@@ -1291,6 +1292,13 @@ export default function App() {
                 visible.result.reproducibility.data_versions,
                 historyVersions,
               ) && <StaleHistoryNotice />}
+            {visible && needsRiskRecalculation(visible) && (
+              <p className="warning">
+                Сохранённый результат получен на прежней версии расчёта
+                ковариации и Sharpe. Для актуальных показателей нужен новый
+                расчёт.
+              </p>
+            )}
             {visible &&
               visible.kind !== "rolling-efficiency" &&
               visible.result.reproducibility.tax_methodology !==

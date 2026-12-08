@@ -47,39 +47,75 @@ def validate_covariance(matrix: np.ndarray) -> tuple[np.ndarray, dict]:
     return result, diagnostics
 
 
+def _hilbert_kernel(x: np.ndarray) -> np.ndarray:
+    root5 = np.sqrt(5)
+    result = np.empty_like(x, dtype=float)
+    tail = np.abs(x) >= 2 * root5
+    z = root5 / x[tail]
+    # At |z| <= 1/2, the omitted terms are below double precision.
+    series = np.zeros_like(z)
+    for j in range(26, -1, -1):
+        series = 1 / ((2 * j + 1) * (2 * j + 3)) + z**2 * series
+    result[tail] = -3 * z * series / (root5 * np.pi)
+
+    t = x[~tail] / root5
+    first = -3 * t / (2 * root5 * np.pi)
+    # The logarithmic term tends to zero at both support boundaries.
+    interior = np.abs(t) != 1
+    u = t[interior]
+    inside_support = np.abs(u) < 1
+    log_ratio = np.empty_like(u)
+    near_zero = u[inside_support]
+    log_ratio[inside_support] = np.log1p(-near_zero) - np.log1p(near_zero)
+    outside = u[~inside_support]
+    log_ratio[~inside_support] = np.log(np.abs(1 - outside)) - np.log(np.abs(1 + outside))
+    first[interior] += 3 / (4 * root5 * np.pi) * ((1 - u) * (1 + u)) * log_ratio
+    result[~tail] = first
+    return result
+
+
+def centered_returns(values: np.ndarray) -> np.ndarray:
+    # Subtract the first observation before averaging to center constants exactly.
+    shifted = values - values[0]
+    return shifted - shifted.mean(axis=0)
+
+
+def sample_spectrum(centered: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    _, singular, vectors = np.linalg.svd(centered, full_matrices=False)
+    resolution = float(max(centered.shape) * np.finfo(float).eps * singular[0])
+    return singular, vectors, resolution
+
+
 def nonlinear_covariance(values: np.ndarray) -> np.ndarray:
     """Ledoit-Wolf (2020), equations 4.3, 4.7-4.9, p <= n branch.
 
     Demean and use n=T-1 as in the authors' analshrink.m. The supported application
-    has at most 15 assets and at least 120 months, so p>n is deliberately rejected.
-    Rank-deficient inputs are rejected, never replaced with a heuristic estimator.
+    has at most 15 assets, so p>n is deliberately rejected. Exact sample
+    dependencies are preserved by applying the formula on the stochastic span.
     """
     values = np.asarray(values, dtype=float)
     n, p = len(values) - 1, values.shape[1]
     if n < 12 or p > n:
         raise AnalyticsError("Analytical nonlinear shrinkage requires n=T-1 >= max(12, assets).")
-    centered = values - values.mean(axis=0)
-    eigenvalues, vectors = np.linalg.eigh(centered.T @ centered / n)
-    if eigenvalues.sum() <= 0 or np.any(eigenvalues / eigenvalues.sum() < 1e-8):
-        raise AnalyticsError("Analytical nonlinear shrinkage input is singular or nearly singular.")
+    singular, directions, resolution = sample_spectrum(centered_returns(values))
+    rank = int(np.count_nonzero(singular > resolution))
+    if rank == 0:
+        return np.zeros((p, p))
+    eigenvalues = (singular[:rank] / singular[0]) ** 2
+    vectors = directions[:rank].T
     h = n ** (-1 / 3)
     bandwidth = h * eigenvalues[None, :]
     x = (eigenvalues[:, None] - eigenvalues[None, :]) / bandwidth
     root5 = np.sqrt(5)
     density = np.mean(3 / (4 * root5) * np.maximum(1 - x**2 / 5, 0) / bandwidth, axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        hilbert_kernel = -3 * x / (10 * np.pi) + 3 / (4 * root5 * np.pi) * (1 - x**2 / 5) * np.log(
-            np.abs((root5 - x) / (root5 + x))
-        )
-    boundary = np.abs(x) == root5
-    hilbert_kernel[boundary] = -3 * x[boundary] / (10 * np.pi)
+    hilbert_kernel = _hilbert_kernel(x)
     hilbert = np.mean(hilbert_kernel / bandwidth, axis=1)
-    ratio = p / n
+    ratio = rank / n
     shrunk = eigenvalues / (
         (np.pi * ratio * eigenvalues * density) ** 2
         + (1 - ratio - np.pi * ratio * eigenvalues * hilbert) ** 2
     )
-    return (vectors * shrunk) @ vectors.T
+    return ((vectors * shrunk) @ vectors.T) * (singular[0] ** 2 / n)
 
 
 def linear_covariance(values: np.ndarray, intensity: float, target: str) -> np.ndarray:
@@ -205,5 +241,11 @@ def estimate_covariance(
         matrix = linear_covariance(values, parameters["intensity"], parameters["target"])
     else:
         raise AnalyticsError(f"Unknown covariance method: {method}.")
-    matrix, diagnostics = validate_covariance(matrix)
-    return CovarianceEstimate(matrix, method, diagnostics, parameters)
+    regularized, diagnostics = validate_covariance(matrix)
+    return CovarianceEstimate(
+        regularized,
+        method,
+        diagnostics,
+        parameters,
+        unregularized=(matrix + matrix.T) / 2 if diagnostics["nearly_singular"] else None,
+    )

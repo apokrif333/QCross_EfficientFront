@@ -1,8 +1,9 @@
 import { Fragment, useId, useMemo, useState } from "react";
-import type { Data } from "plotly.js";
 import type { Instrument, PairedComparison } from "../types";
 import { number, percent, ticker, visibleWeights } from "../lib/display";
-import Plot from "./Plot";
+import ValidationWealthChart, {
+  ValidationChartButton,
+} from "./ValidationWealthChart";
 
 const columns = [
   ["CAGR", "annualized_cagr", percent],
@@ -12,64 +13,6 @@ const columns = [
 ] as const;
 type MetricKey = (typeof columns)[number][1];
 type SortKey = "pair" | "weights" | MetricKey;
-
-function wealthSeries(encoded: string) {
-  const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-  const view = new DataView(bytes.buffer);
-  return Array.from({ length: bytes.length / 4 }, (_, month) => {
-    const log = view.getFloat32(month * 4, true);
-    if (log === -Infinity) return 0;
-    return Number.isFinite(log)
-      ? Math.max(
-          Number.MIN_VALUE,
-          Math.exp(Math.min(log, Math.log(Number.MAX_VALUE))),
-        )
-      : null;
-  });
-}
-
-function ValidationChart({
-  pair,
-  paths,
-  userLabel,
-}: {
-  pair: number;
-  paths: NonNullable<PairedComparison["results"][number]["wealth_log_f32"]>;
-  userLabel: string;
-}) {
-  const data: Data[] = [];
-  for (const [key, name, color] of [
-    ["user", userLabel, "#197b83"],
-    ["optimized", "Оптимизированный портфель", "#b34b71"],
-  ] as const) {
-    if (!paths[key]) continue;
-    const y = wealthSeries(paths[key]);
-    data.push({
-      type: "scatter",
-      mode: "lines",
-      name,
-      y,
-      x: y.map((_, month) => month),
-      line: { color },
-      hovertemplate: "%{y:.4g}<extra>%{fullData.name}</extra>",
-    });
-  }
-  return (
-    <Plot
-      title={`Капитал на Validation №${pair}`}
-      data={data}
-      height={340}
-      layout={{
-        hovermode: "x unified",
-        xaxis: { title: { text: "Месяц выборки" } },
-        yaxis: {
-          type: "log",
-          title: { text: "Капитал из $1 после комиссий (лог.)" },
-        },
-      }}
-    />
-  );
-}
 
 export default function BootstrapValidationTable({
   value,
@@ -260,31 +203,22 @@ export default function BootstrapValidationTable({
                           </td>
                         ))}
                         <td>
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={!(paths?.user || paths?.optimized)}
-                            aria-label={`График капитала Validation №${pair}`}
-                            aria-expanded={chartVisible}
-                            aria-controls={chartVisible ? chartId : undefined}
-                            title={
-                              paths?.user || paths?.optimized
-                                ? "Кривые капитала"
-                                : "Кривые капитала недоступны"
-                            }
-                            onClick={() =>
+                          <ValidationChartButton
+                            label={`График капитала Validation №${pair}`}
+                            available={!!(paths?.user || paths?.optimized)}
+                            expanded={chartVisible}
+                            chartId={chartId}
+                            onToggle={() =>
                               setSelected(chartVisible ? null : pair)
                             }
-                          >
-                            <span aria-hidden="true">↗</span>
-                          </button>
+                          />
                         </td>
                       </tr>
                       {chartVisible && (
                         <tr>
                           <td colSpan={3 + columns.length} id={chartId}>
-                            <ValidationChart
-                              pair={pair}
+                            <ValidationWealthChart
+                              title={`Капитал на Validation №${pair}`}
                               paths={paths!}
                               userLabel={userLabel}
                             />

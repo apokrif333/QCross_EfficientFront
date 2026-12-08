@@ -37,8 +37,9 @@ correlations and Sharpe ratios are JSON null, not NaN or infinity.
   [DOI](https://doi.org/10.1214/19-AOS1921). Demean, use effective `n=T-1`,
   Epanechnikov density and Hilbert-transform kernels, bandwidth `n^(-1/3)`, then
   transform each eigenvalue using equations 4.3 and 4.7–4.9. The `p<=n` branch
-  covers all supported calculations. Reject rank-deficient or near-singular
-  estimator inputs explicitly. Reviewed against the authors'
+  covers all supported calculations. Exact sample rank deficiencies retain
+  their stochastic span, and the Hilbert kernel uses a convergent series for large
+  arguments. Reviewed against the authors'
   [MATLAB archive](https://www.econ.uzh.ch/dam/jcr:11d24ab0-7ec2-4b3f-8ef4-7affaa727d25/analytical_shrinkage.m.zip)
   and tested numerically against pinned `nonlinshrink==0.7`, the independent
   [Python implementation](https://github.com/matzhaugen/analytic_shrinkage).
@@ -204,6 +205,26 @@ Validation. Its displayed metrics are realized Net outcomes. Consensus is a
 retrospective optimization on the same folds used for its evaluation. Train →
 Validation remains the default comparison. Both competitors use the CV job's
 selected objective.
+
+Max Sharpe checks sample excess-return risk on the feasible allocation domain
+before applying any numerical covariance adjustment. The rank test uses the
+scale and double-precision resolution of the centered monthly observations.
+If the whole feasible domain has zero sample risk, the status is
+`undefined_sharpe`. A feasible deterministic gain alongside a positive-risk
+allocation gives `unbounded_sharpe`. Zero sample risk is a historical property.
+Exact linear dependencies remain in the allocation constraints. Analytical
+Nonlinear Shrinkage applies the Ledoit–Wolf formula to the stochastic span,
+using an equivalent convergent series in the tail of the Hilbert kernel.
+The eigenvalue floor remains available to covariance-dependent solvers that
+require positive definiteness. Max Sharpe uses the estimate before that floor.
+
+The fold table shows the modeled and sample annualized volatility of excess
+returns on the same weights. Historical Sharpe in this table uses the
+constant-weight monthly excess-return series. A feasible Consensus candidate
+above an individual Sharpe maximum beyond a scaled numerical tolerance
+produces `sharpe_optimization_error` and retains the signed regret for diagnosis.
+Engine version 4.4 marks affected earlier results for recalculation. Stored
+Bootstrap indices can still be reused to fit the corrected estimator.
 
 ## Stationary bootstrap and resampling
 

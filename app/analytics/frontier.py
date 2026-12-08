@@ -57,6 +57,7 @@ def describe(
     risk_free_rate: float,
     *,
     include_wealth_history: bool = False,
+    sharpe_covariance=None,
 ) -> dict:
     output = {
         "status": result.status,
@@ -74,6 +75,7 @@ def describe(
             risk_free_rate,
             risk_free_returns=panel.risk_free_returns,
             differential=panel.differential,
+            sharpe_covariance=sharpe_covariance,
             simulation_options=panel.path_options(),
             history_months=panel.returns.index.astype(str).tolist()
             if include_wealth_history
@@ -156,7 +158,14 @@ def analyze_frontier(
     started = time.perf_counter()
     allocation = user_allocation(panel.assets, user_weights)
     constraints, estimate, mean, covariance = prepare(panel, **options)
-    optimizer = PortfolioOptimizer(mean, covariance, constraints, **panel.differential)
+    optimizer = PortfolioOptimizer(
+        mean,
+        covariance,
+        constraints,
+        returns=panel.values,
+        covariance_estimate=estimate,
+        **panel.differential,
+    )
     gmv, maximum, sharpe = (
         optimizer.gmv(),
         optimizer.maximum_return(),
@@ -222,7 +231,14 @@ def analyze_frontier(
         "risk_free_rate": risk_free_rate,
         "gmv": describe(gmv, panel, mean, covariance, risk_free_rate),
         "max_sharpe": {
-            **describe(sharpe, panel, mean, covariance, risk_free_rate),
+            **describe(
+                sharpe,
+                panel,
+                mean,
+                covariance,
+                risk_free_rate,
+                sharpe_covariance=optimizer.sharpe_covariance,
+            ),
             "label": "Max Sharpe · BIL differential"
             if panel.risk_free_source == "historical_bil"
             else "Max Sharpe",
@@ -235,6 +251,7 @@ def analyze_frontier(
             covariance,
             risk_free_rate,
             include_wealth_history=True,
+            sharpe_covariance=optimizer.sharpe_covariance if objective == "max_sharpe" else None,
         ),
         "equal_weight": equal,
         "user_portfolio": user,

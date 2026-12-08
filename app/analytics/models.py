@@ -97,6 +97,7 @@ class CovarianceEstimate:
     method: str
     diagnostics: dict[str, Any]
     parameters: dict[str, Any] = field(default_factory=dict)
+    unregularized: np.ndarray | None = None
 
 
 @dataclass

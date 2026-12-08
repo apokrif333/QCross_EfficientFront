@@ -231,6 +231,13 @@ export interface Fold {
   diagnostics: Record<string, unknown>;
   paired_comparison?: PairedComparison["results"][number] | null;
 }
+export interface ConsensusSharpe {
+  modeled_volatility: number;
+  historical_volatility: number | null;
+  modeled_sharpe: number | null;
+  historical_sharpe: number | null;
+}
+export type RegretAggregation = "mean" | "rmse" | "minimax";
 export interface ConsensusPortfolio {
   evaluation: "retrospective_validation_optimization";
   status: string;
@@ -240,10 +247,14 @@ export interface ConsensusPortfolio {
     "user" | "full_history" | "averaged_train",
     Record<string, number> | null
   >;
-  regret: Record<
-    "mean" | "median" | "p5" | "p95" | "minimum" | "maximum",
-    number
-  > | null;
+  regret:
+    | (Record<
+        "mean" | "median" | "p5" | "p95" | "minimum" | "maximum",
+        number
+      > &
+        Partial<Record<"rmse" | "standard_deviation", number>>)
+    | null;
+  mean_metrics?: Record<string, number | null> | null;
   folds: {
     fold: number;
     validation: Period;
@@ -258,6 +269,12 @@ export interface ConsensusPortfolio {
     consensus_modeled_volatility?: number | null;
     risk_budget_source?: string | null;
     reason?: string | null;
+    individual_sharpe?: ConsensusSharpe | null;
+    consensus_sharpe?: ConsensusSharpe | null;
+    sharpe_warning?: string | null;
+    optimization_error?: string | null;
+    realized_metrics?: Record<string, number | null> | null;
+    realized_error?: string | null;
   }[];
 }
 
@@ -287,10 +304,17 @@ export interface CVResult extends BaseResult {
   cross_fold_consensus?: Partial<
     Record<ApiRequest["objective"], ConsensusPortfolio>
   > | null;
+  consensus_aggregations?: Partial<
+    Record<
+      ApiRequest["objective"],
+      Record<RegretAggregation, ConsensusPortfolio>
+    >
+  > | null;
   validation_competitors?: Partial<
     Record<
       ApiRequest["objective"],
-      Record<"train" | "consensus", PairedComparison>
+      Record<"train" | "consensus", PairedComparison> &
+        Partial<Record<"rmse" | "minimax", PairedComparison>>
     >
   > | null;
 }

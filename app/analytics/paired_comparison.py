@@ -68,29 +68,32 @@ def compare_validation(
         "differences": {},
     }
     if include_wealth:
-        user_wealth = record["user"].pop("net_wealth", None)
-        if user_wealth is not None:
-            record["wealth_log_f32"] = {"user": _encode_wealth(user_wealth)}
+        _store_wealth(record, "user")
     if trained.weights is None:
         return record
     record["weights"] = dict(zip(assets, trained.weights.tolist(), strict=True))
     record["optimized"] = (
         optimized_metrics
-        if optimized_metrics is not None and not include_wealth
+        if optimized_metrics is not None
         else validation_metrics(
             values, trained.weights, risk_free, include_wealth=include_wealth, **simulation_options
         )
     )
     if include_wealth:
-        record.setdefault("wealth_log_f32", {})["optimized"] = _encode_wealth(
-            record["optimized"].pop("net_wealth")
-        )
+        _store_wealth(record, "optimized")
     record["differences"] = {
         f"delta_{name}": None if a is None or b is None else a - b
         for name, key in JOINED_METRICS.items()
         for a, b in [(_metric(record["optimized"], key), _metric(record["user"], key))]
     }
     return record
+
+
+def _store_wealth(record, key):
+    metrics = record[key]
+    if "net_wealth" in metrics:
+        record[key] = {name: value for name, value in metrics.items() if name != "net_wealth"}
+        record.setdefault("wealth_log_f32", {})[key] = _encode_wealth(metrics["net_wealth"])
 
 
 def _metric(path, key):

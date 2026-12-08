@@ -32,8 +32,10 @@ def portfolio_metrics(
     differential=None,
     simulation_options=None,
     history_months=None,
+    sharpe_covariance=None,
 ) -> dict:
     from app.analytics.portfolio_simulator import TRADING_METRICS, simulate_portfolio
+    from app.analytics.references import sharpe_metrics
 
     rf = (
         risk_free_returns
@@ -52,27 +54,23 @@ def portfolio_metrics(
     expected = float(weights @ mean)
     volatility = float(np.sqrt(max(0, weights @ covariance @ weights)))
     if risk_free_returns is None:
-        monthly_rf = (1 + risk_free_rate) ** (1 / 12) - 1
-        differences = values @ weights - monthly_rf
-        deviation = differences.std(ddof=1)
-        sharpe = {
-            "sharpe_ratio": (expected - risk_free_rate) / volatility
-            if volatility > 1e-10
-            else None,
-            "historical_sharpe_ratio": float(np.sqrt(12) * differences.mean() / deviation)
-            if deviation > 1e-12
-            else None,
-            "risk_free_mean_return": risk_free_rate,
-        }
+        sharpe = sharpe_metrics(
+            weights,
+            values,
+            rf,
+            mean - risk_free_rate,
+            covariance if sharpe_covariance is None else sharpe_covariance,
+        )
+        sharpe["risk_free_mean_return"] = risk_free_rate
     else:
-        from app.analytics.references import sharpe_metrics
-
+        estimate = differential.get("differential_estimate")
+        raw = estimate.unregularized if estimate is not None else None
         sharpe = sharpe_metrics(
             weights,
             values,
             risk_free_returns,
             differential["differential_mean"],
-            differential["differential_covariance"],
+            differential["differential_covariance"] if raw is None else raw * 12,
         )
     return {
         **sharpe,

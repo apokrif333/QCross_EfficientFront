@@ -222,8 +222,15 @@ CV returns `cross_fold_consensus` keyed by the selected objective. The entry inc
 allocation, reference weights, solver status, fold objectives and constraints,
 and a fold-regret distribution. With user weights and paired comparisons
 enabled, `validation_competitors[objective]` contains both `train` and
-`consensus` Net comparisons for that objective. `paired_comparison` is the
-same Train-to-Validation comparison. Train records include the training period
+`consensus` Net comparisons for that objective.
+
+For the Max Sharpe objective, `individual_sharpe` and `consensus_sharpe` on
+each fold include modeled and historical excess-return volatility and Sharpe.
+An `optimization_error` retains the signed regret when Consensus exceeds an
+individual optimum beyond the numerical tolerance.
+
+`paired_comparison` is the same Train-to-Validation comparison.
+Train records include the training period
 and optimized weights for their fold. Consensus results carry
 `evaluation: "retrospective_validation_optimization"` because the reported
 Validation folds are used for fitting.

@@ -356,8 +356,21 @@ def test_completed_jobs_make_room_for_new_calculations(panel, settings, session_
         assert wait_result(client, second.json())["status"] == "completed"
 
 
-def test_worker_error_is_retrievable(panel, settings, session_factory):
-    panel.returns["2"] = panel.returns["1"]
+def _worker_with_estimator_failure(connection, panel, kind, options):
+    from unittest.mock import patch
+
+    from app.analytics.jobs import _worker
+    from app.analytics.models import AnalyticsError
+
+    with patch(
+        "app.analytics.estimators.nonlinear_covariance",
+        side_effect=AnalyticsError("Injected nonlinear covariance failure"),
+    ):
+        _worker(connection, panel, kind, options)
+
+
+def test_worker_error_is_retrievable(panel, settings, session_factory, monkeypatch):
+    monkeypatch.setattr("app.analytics.jobs._worker", _worker_with_estimator_failure)
     seed_database(session_factory, panel)
     with TestClient(create_app(settings)) as client:
         job = client.post(
@@ -370,7 +383,7 @@ def test_worker_error_is_retrievable(panel, settings, session_factory):
         ).json()
         terminal = wait_result(client, job)
         assert terminal["status"] == "failed"
-        assert "singular" in terminal["error"]
+        assert "Injected nonlinear covariance failure" in terminal["error"]
 
 
 def test_request_finiteness_and_defaults():

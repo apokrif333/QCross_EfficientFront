@@ -97,12 +97,39 @@ export function settingsKey(request: ApiRequest): string {
 export function compatible(a: Calculation, b: Calculation): boolean {
   return (
     settingsKey(a.request) === settingsKey(b.request) &&
+    usesLegacyRiskEngine(a.result.reproducibility.engine.version) ===
+      usesLegacyRiskEngine(b.result.reproducibility.engine.version) &&
     a.result.reproducibility.tax_methodology ===
       b.result.reproducibility.tax_methodology &&
     a.result.reproducibility.reference_panel_sha256 ===
       b.result.reproducibility.reference_panel_sha256 &&
     a.result.reproducibility.returns_matrix_sha256 ===
       b.result.reproducibility.returns_matrix_sha256
+  );
+}
+
+function usesLegacyRiskEngine(version: string): boolean {
+  const [major, minor = 0] = version.split(".").map(Number);
+  return major < 4 || (major === 4 && minor < 4);
+}
+
+export function needsRiskRecalculation(calculation: Calculation): boolean {
+  const { kind, request, result } = calculation;
+  const affected =
+    kind === "frontier" ||
+    kind === "cross-validation" ||
+    kind === "bootstrap" ||
+    kind === "resampled-frontier" ||
+    kind === "rolling-efficiency";
+  return (
+    affected &&
+    (request.covariance_method === "nonlinear" ||
+      kind === "frontier" ||
+      request.objective === "max_sharpe" ||
+      (kind === "bootstrap" &&
+        (!request.bootstrap_objectives ||
+          request.bootstrap_objectives.includes("max_sharpe")))) &&
+    usesLegacyRiskEngine(result.reproducibility.engine.version)
   );
 }
 export function createSnapshot(

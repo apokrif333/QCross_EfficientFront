@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.analytics.models import AnalyticsError, ReturnPanel
+from app.db.history import track_inflation, track_series
 from app.db.models import Instrument, MonthlyReturn, ReturnSeries
 
 # Explicit source category mappings. No ticker-based classification.
@@ -98,6 +99,7 @@ def load_validated_series(session: Session, instrument_id: int):
             f"total-return series; found {len(candidates)}."
         )
     row = candidates[0]
+    track_series(row)
     observations = list(
         session.scalars(
             select(MonthlyReturn)
@@ -222,7 +224,7 @@ def load_inflation(session, months):
     from app.ingestion.lazyportfolio.inflation import UNPUBLISHED
     from app.ingestion.lazyportfolio.macro_service import INFLATION
 
-    if not inspect(session.get_bind()).has_table("reference_series"):
+    if not inspect(session.connection()).has_table("reference_series"):
         raise AnalyticsError(
             "Inflation reference unavailable: run Alembic upgrade head "
             "and macro import-bil-inflation."
@@ -230,6 +232,7 @@ def load_inflation(session, months):
     series = session.scalar(select(ReferenceSeries).where(ReferenceSeries.series_code == INFLATION))
     if series is None:
         raise AnalyticsError("Inflation reference unavailable: run macro import-bil-inflation.")
+    track_inflation(series.data_version)
     rows = {
         pd.Period(o.month, freq="M"): o
         for o in session.scalars(
@@ -256,24 +259,54 @@ def attach_references(
     return_basis="nominal",
     risk_free_source="historical_bil",
     risk_free_rate=0.03,
+    align_local_tail=False,
 ):
     """One database pass per request, before jobs and all numerical loops."""
     import numpy as np
 
     from app.analytics.references import real_returns
-    from app.ingestion.lazyportfolio.macro_service import bil_series
+    from app.db.models.reference import ReferenceSeries
+    from app.ingestion.lazyportfolio.macro_service import INFLATION, bil_series
 
     months = panel.returns.index
+    if risk_free_source == "historical_bil":
+        try:
+            bil = bil_series(session)
+        except ValueError as exc:
+            raise AnalyticsError(str(exc)) from exc
+        track_series(bil)
+    if align_local_tail:
+        end = months[-1]
+        if risk_free_source == "historical_bil":
+            end = min(end, pd.Period(bil.end_date, freq="M"))
+        if return_basis == "real":
+            inflation_end = session.scalar(
+                select(ReferenceSeries.end_date).where(ReferenceSeries.series_code == INFLATION)
+            )
+            if inflation_end is not None:
+                end = min(end, pd.Period(inflation_end, freq="M"))
+        if end < months[-1]:
+            if end < months[0]:
+                raise AnalyticsError(
+                    "The selected dates have no common history with BIL/inflation."
+                )
+            panel.warnings.append(
+                f"Local BIL/inflation coverage ends at {end}; used the common period."
+            )
+            panel.returns = panel.returns.loc[:end].copy()
+            months = panel.returns.index
+            if isinstance(panel, ReturnPanel):
+                for name in ("control_returns", "control_signal_returns"):
+                    frame = getattr(panel, name)
+                    if frame is not None:
+                        setattr(panel, name, frame.loc[:end].copy())
+                panel.__post_init__()
     refs = {
         "effective_start_date": str(months[0]),
         "effective_end_date": str(months[-1]),
         "effective_observation_count": len(months),
     }
     if risk_free_source == "historical_bil":
-        try:
-            bil = bil_series(session)
-        except ValueError as exc:
-            raise AnalyticsError(str(exc)) from exc
         rows = list(session.scalars(select(MonthlyReturn).where(MonthlyReturn.series_id == bil.id)))
         by_month = {pd.Period(r.date, freq="M"): r.return_value for r in rows}
         missing = [str(m) for m in months if m not in by_month]
@@ -320,7 +353,9 @@ def attach_references(
         )
         refs["inflation_assumed_zero_count"] = len(refs["inflation_assumed_zero_months"])
         panel.returns = pd.DataFrame(
-            real_returns(panel.values, inflation), index=months, columns=panel.assets
+            real_returns(panel.returns.to_numpy(dtype=float), inflation),
+            index=months,
+            columns=panel.assets,
         )
         panel.inflation_factors = 1 + inflation
         risk_free = real_returns(risk_free, inflation)

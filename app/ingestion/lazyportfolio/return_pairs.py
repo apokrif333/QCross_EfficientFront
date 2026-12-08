@@ -22,11 +22,13 @@ from app.ingestion.lazyportfolio.backtester import (
 )
 from app.ingestion.lazyportfolio.backtester_pilot import run_pilot
 from app.ingestion.lazyportfolio.client import FetchError
+from app.ingestion.lazyportfolio.inflation import extract_inflation
 from app.ingestion.lazyportfolio.returns_models import (
     ExtractedReturns,
     ReturnExtractionError,
     ReturnValidationError,
 )
+from app.ingestion.lazyportfolio.returns_parser import parse_returns
 from app.ingestion.lazyportfolio.returns_service import LazyPortfolioReturnsService
 from app.ingestion.lazyportfolio.returns_validation import validate_returns
 from app.ingestion.lazyportfolio.service import refresh_export_return_statuses
@@ -245,6 +247,28 @@ class ReturnPairService:
                 if method == methods[-1]:
                     raise
         raise AssertionError("An existing pair must have an extraction method")
+
+    def extract_bil_with_inflation(self, instrument, series, urls):
+        url = urls.get(instrument.source_symbol) or series.source_metadata.get("source_url")
+        url = url or instrument.source_url
+        if not url:
+            return self.extract_existing(instrument, series, urls), None
+        self._coordinate_requests()
+        page = self.individual.fetch_native_page(url)
+        options = {"source_url": page.url, "extracted_at": page.fetched_at}
+        try:
+            rows, nominal, snapshot = extract_inflation(
+                page.html, **options, require_publication_date=True
+            )
+            macro = (rows, snapshot)
+        except ReturnExtractionError as exc:
+            logger.warning("Could not validate the inflation extract: %s", exc)
+            nominal = parse_returns(
+                page.html, symbol=instrument.source_symbol, currency=series.currency, **options
+            )
+            macro = None
+        self.individual.record_native_snapshot(nominal, page)
+        return nominal, macro
 
     def coverage(self, offered: dict | None = None) -> dict:
         if offered is None:

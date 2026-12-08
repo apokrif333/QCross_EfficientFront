@@ -46,6 +46,8 @@ import RebalancingView from "./components/RebalancingView";
 import RebalancingStabilityLab from "./components/RebalancingStabilityLab";
 import Settings from "./components/Settings";
 import MonthlyHistoryStatus, {
+  historyChanged,
+  StaleHistoryNotice,
   useMonthlyHistory,
 } from "./components/MonthlyHistoryStatus";
 import AssetBuilder from "./components/AssetBuilder";
@@ -120,8 +122,6 @@ function demoCalculations(bundle: DemoBundle, combined = false) {
 export default function App() {
   const [mode, setMode] = useState<Mode>("demo"),
     [tab, setTab] = useState<Tab>("Frontier");
-  const monthlyHistory = useMonthlyHistory(tab);
-  const historyRevision = monthlyHistory?.history_revision;
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [demo, setDemo] = useState<DemoBundle | null>(null);
   const [request, setRequest] = useState<ApiRequest>(DEFAULT_REQUEST),
@@ -144,7 +144,30 @@ export default function App() {
     Record<string, BenchmarkHistory>
   >({});
   const [benchmarkNotice, setBenchmarkNotice] = useState("");
+  const [visibleAssetIds, setVisibleAssetIds] = useState<number[]>([]);
+  const portfolioIds = [
+    ...new Set([
+      ...request.instrument_ids,
+      ...Object.keys(request.portfolio_controls?.hedge_weights ?? {})
+        .map(Number)
+        .filter(Boolean),
+    ]),
+  ];
+  const monthlyHistory = useMonthlyHistory(
+    tab,
+    mode === "live"
+      ? {
+          portfolio_ids: portfolioIds,
+          visible_ids: visibleAssetIds,
+        }
+      : undefined,
+  );
+  const historyRevision = monthlyHistory?.history_revision;
+  const historyVersions = monthlyHistory?.data_versions;
   const currentHistoryRevision = useRef<string | null | undefined>(undefined);
+  const previousHistoryVersions = useRef<Record<string, string> | undefined>(
+    undefined,
+  );
   useEffect(() => {
     if (
       mode !== "live" ||
@@ -153,7 +176,20 @@ export default function App() {
     )
       return;
     currentHistoryRevision.current = historyRevision;
-    setBenchmarkCache({});
+    const previous = previousHistoryVersions.current;
+    previousHistoryVersions.current = historyVersions;
+    if (previous && historyVersions) {
+      setBenchmarkCache((cached) =>
+        Object.fromEntries(
+          Object.entries(cached).filter(
+            ([, item]) =>
+              previous[item.series_id] === historyVersions[item.series_id] &&
+              (item.request.return_basis !== "real" ||
+                previous.inflation === historyVersions.inflation),
+          ),
+        ),
+      );
+    }
     const abort = new AbortController();
     void fetchCatalog(abort.signal)
       .then((latest) => {
@@ -995,6 +1031,7 @@ export default function App() {
           instruments={instruments}
           locked={!!busy || mode === "demo"}
           onChange={updateRows}
+          onVisibleInstruments={setVisibleAssetIds}
         />
       )}
       {tab !== "Bootstrap Calibration" && !momentumTabOpen && (
@@ -1097,6 +1134,7 @@ export default function App() {
                   request={request}
                   mode={mode}
                   instruments={instruments}
+                  historyVersions={historyVersions}
                   onUseLength={(length) => {
                     if (mode === "demo") demoCalibrationLength.current = length;
                     setRequest((previous) => ({
@@ -1118,6 +1156,7 @@ export default function App() {
                   request={request}
                   mode={mode}
                   instruments={instruments}
+                  historyVersions={historyVersions}
                 />
               </Suspense>
             </div>
@@ -1131,6 +1170,7 @@ export default function App() {
                   request={request}
                   mode={mode}
                   instruments={instruments}
+                  historyVersions={historyVersions}
                 />
               </Suspense>
             </div>
@@ -1246,6 +1286,11 @@ export default function App() {
                 как полный.
               </p>
             )}
+            {visible &&
+              historyChanged(
+                visible.result.reproducibility.data_versions,
+                historyVersions,
+              ) && <StaleHistoryNotice />}
             {visible &&
               visible.kind !== "rolling-efficiency" &&
               visible.result.reproducibility.tax_methodology !==
@@ -1368,6 +1413,7 @@ export default function App() {
                 instruments={instruments}
                 locked={mode !== "live" || !!busy}
                 historyRevision={historyRevision}
+                historyVersions={historyVersions}
               />
             )}
             {tab !== "Snapshot" && !visible && !rebalancingBlocked && (

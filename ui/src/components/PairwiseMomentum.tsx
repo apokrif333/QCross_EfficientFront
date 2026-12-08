@@ -18,6 +18,7 @@ import RandomMarketResults from "./PairwiseRandomMarketResults";
 import PairwiseTemporalStability from "./PairwiseTemporalStability";
 import { useTableSort } from "./useTableSort";
 import TableGroups from "./TableGroups";
+import { historyChanged, StaleHistoryNotice } from "./MonthlyHistoryStatus";
 
 const PAIR_COLUMNS = [
   ["timing_premium", "Timing Premium"],
@@ -153,10 +154,12 @@ export default function PairwiseMomentum({
   request,
   instruments,
   mode,
+  historyVersions,
 }: {
   request: ApiRequest;
   instruments: Instrument[];
   mode: Mode;
+  historyVersions?: Record<string, string>;
 }) {
   const [settings, setSettings] = useState<MomentumRequest>(() => ({
     instrument_ids: request.instrument_ids,
@@ -488,6 +491,10 @@ export default function PairwiseMomentum({
       )}
       {result && scope && (
         <>
+          {historyChanged(
+            result.reproducibility?.data_versions,
+            historyVersions,
+          ) && <StaleHistoryNotice />}
           <div className="subsection">
             <div className="rolling-controls">
               <label>

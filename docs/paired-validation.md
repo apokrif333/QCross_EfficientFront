@@ -49,10 +49,11 @@ feasible weights.
 
 All existing one-sided blocks, minimum sizes and both training directions remain
 unchanged. Every fold fits its selected covariance estimator and mean using
-training months only, then chooses maximum return at the fixed user's training
-risk. These weights are frozen and evaluated alongside the user on exactly the
-same Validation months. CV-linear hyperparameter selection is confined to Train.
-The original requested CV objective and ensemble still run alongside comparison.
+training months only, then solves the selected objective. For My Portfolio,
+this maximizes return at the user's training risk. These weights are evaluated
+alongside the user on the same Validation months. The Train comparison reuses
+the main CV fit and reports the training period and weights for each fold.
+Consensus uses the same objective and fits its weights on Validation.
 
 ## Paired Bootstrap
 

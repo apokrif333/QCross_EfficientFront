@@ -159,6 +159,7 @@ export function adaptiveStrategyName(key: string) {
 }
 
 export interface AdaptiveJob<T> {
+  reproducibility?: { data_versions?: Record<string, string> };
   adaptive_lab: true;
   action: string;
   data: T;

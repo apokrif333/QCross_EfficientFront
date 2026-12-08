@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import logging
 import os
 from collections.abc import Callable, Iterator
@@ -15,14 +14,23 @@ from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.db.history import current_history, history_revision
 from app.db.models import Instrument, MonthlyRefreshState, MonthlyReturn, ReturnSeries
+from app.db.session import begin_read_snapshot
 from app.ingestion.lazyportfolio.backtester import PairNotAvailable
 from app.ingestion.lazyportfolio.client import FetchError
+from app.ingestion.lazyportfolio.macro_service import BIL_CURRENCY, BIL_TICKER
+from app.ingestion.lazyportfolio.macro_service import refresh as refresh_macro
 from app.ingestion.lazyportfolio.return_pairs import ReturnPairService
 from app.ingestion.lazyportfolio.returns_models import ReturnExtractionError
 from app.ingestion.lazyportfolio.service import SOURCE
 from app.repositories.returns import ReturnRepository
-from app.schemas.monthly_refresh import HistoryExtension, MissingHistory, MonthlyRefreshStatus
+from app.schemas.monthly_refresh import (
+    HistoryExtension,
+    MissingHistory,
+    MonthlyRefreshStatus,
+    RefreshPriority,
+)
 
 logger = logging.getLogger(__name__)
 PUBLICATION_ZONE = ZoneInfo("America/New_York")
@@ -33,9 +41,14 @@ HISTORY_CHECK_INTERVAL = timedelta(days=1)
 @dataclass(frozen=True)
 class StoredPair:
     series_id: int
+    instrument_id: int
     ticker: str
     currency: str
     recent_from: date | None
+
+    @property
+    def macro(self) -> bool:
+        return self.ticker == BIL_TICKER and self.currency == BIL_CURRENCY
 
     def missing(self) -> MissingHistory | None:
         if self.recent_from is None:
@@ -52,6 +65,7 @@ class Inventory:
     pairs: list[StoredPair]
     latest_month: str | None
     revision: str
+    inflation_month: str | None
 
     def missing(self) -> list[MissingHistory]:
         return [item for pair in self.pairs if (item := pair.missing()) is not None]
@@ -60,6 +74,8 @@ class Inventory:
 class RefreshSnapshot(MonthlyRefreshStatus):
     # Shared by all workers and kept private by the API response model.
     left_checked_at: dict[int, datetime] = Field(default_factory=dict)
+    inflation_checked_at: datetime | None = None
+    inflation_retry_at: datetime | None = None
 
 
 @contextmanager
@@ -152,17 +168,65 @@ class MonthlyRefresh:
         if not self.settings.returns_refresh_enabled:
             return MonthlyRefreshStatus(state="disabled")
         try:
-            status = await asyncio.to_thread(self._load_status)
+            status = await asyncio.to_thread(self._load_status, include_versions=True)
         except Exception:
             return MonthlyRefreshStatus(state="failed")
         if self.task is not None and not self.task.done() and status.state != "updating":
             status.state = "checking"
         return status
 
-    def _load_status(self) -> RefreshSnapshot:
+    def _load_status(self, *, include_versions: bool = False) -> RefreshSnapshot:
         with self.factory() as session:
+            if include_versions:
+                begin_read_snapshot(session)
             row = session.get(MonthlyRefreshState, 1)
-            return RefreshSnapshot.model_validate(row.status) if row else RefreshSnapshot()
+            status = RefreshSnapshot.model_validate(row.status) if row else RefreshSnapshot()
+            if include_versions:
+                status.data_versions, published = current_history(session)
+                status.history_revision = history_revision(status.data_versions)
+                status.latest_published_inflation_month = (
+                    published.strftime("%Y-%m") if published else None
+                )
+            return status
+
+    def set_priorities(self, priority: RefreshPriority) -> None:
+        # A separate row lets any web worker change the order of the shared download queue.
+        if not self.settings.returns_refresh_enabled:
+            return
+        if self.engine.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        payload = priority.model_dump()
+        with self.factory.begin() as session:
+            session.execute(
+                insert(MonthlyRefreshState)
+                .values(id=2, status=payload)
+                .on_conflict_do_update(
+                    index_elements=[MonthlyRefreshState.id], set_={"status": payload}
+                )
+            )
+
+    def _priorities(self) -> RefreshPriority:
+        with self.factory() as session:
+            row = session.get(MonthlyRefreshState, 2)
+            return RefreshPriority.model_validate(row.status) if row else RefreshPriority()
+
+    def _next_pair(self, pending, recent_enabled):
+        priorities = self._priorities()
+        portfolio, visible = set(priorities.portfolio_ids), set(priorities.visible_ids)
+
+        def rank(pair):
+            group = 3
+            if pair.currency == BIL_CURRENCY and pair.instrument_id in portfolio:
+                group = 0
+            elif pair.currency == BIL_CURRENCY and pair.instrument_id in visible:
+                group = 1
+            elif pair.macro:
+                group = 2
+            return group, not (recent_enabled and pair.recent_from is not None), not pair.macro
+
+        return min(pending.values(), key=rank)
 
     def _save_status(self, status: RefreshSnapshot, *, session: Session | None = None) -> None:
         if session is None:
@@ -186,11 +250,10 @@ class MonthlyRefresh:
             rows = session.execute(
                 select(
                     ReturnSeries.id,
+                    ReturnSeries.instrument_id,
                     Instrument.source_symbol,
                     ReturnSeries.currency,
                     ReturnSeries.start_date,
-                    ReturnSeries.observation_count,
-                    ReturnSeries.last_updated_at,
                     latest_observation,
                 )
                 .join(Instrument, ReturnSeries.instrument_id == Instrument.id)
@@ -201,20 +264,23 @@ class MonthlyRefresh:
                 )
                 .order_by(ReturnSeries.id)
             ).all()
+            versions, published = current_history(session)
         pairs = []
-        versions = []
         latest = None
         month_key = target.strftime("%Y-%m")
-        for series_id, ticker, currency, start, count, updated, last in rows:
-            versions.append(f"{series_id}:{count}:{updated}")
+        for series_id, instrument_id, ticker, currency, start, last in rows:
             if last is not None and (latest is None or last > latest):
                 latest = last
             recent_from = None
             if not last or last.strftime("%Y-%m") != month_key:
                 recent_from = next_month(last) if last else min(start, target).replace(day=1)
-            pairs.append(StoredPair(series_id, ticker, currency, recent_from))
-        revision = hashlib.sha256("\n".join(versions).encode()).hexdigest()
-        return Inventory(pairs, latest.strftime("%Y-%m") if latest else None, revision)
+            pairs.append(StoredPair(series_id, instrument_id, ticker, currency, recent_from))
+        return Inventory(
+            pairs,
+            latest.strftime("%Y-%m") if latest else None,
+            history_revision(versions),
+            published.strftime("%Y-%m") if published else None,
+        )
 
     def _run(self) -> MonthlyRefreshStatus:
         try:
@@ -242,26 +308,39 @@ class MonthlyRefresh:
             status.state = "failed"
         inventory = self._inventory(target)
         status.latest_month, status.history_revision = inventory.latest_month, inventory.revision
+        status.latest_published_inflation_month = inventory.inflation_month
         status.target_month = month
         previous_reasons = {(item.ticker, item.currency): item.reason for item in status.missing}
         status.missing = inventory.missing()
         status.missing_instruments = len({item.ticker for item in status.missing})
         recent_enabled = today.day >= 5
         oldest_check = now - HISTORY_CHECK_INTERVAL
+        unchecked = datetime.min.replace(tzinfo=UTC)
+        inflation_due = (
+            status.inflation_retry_at is None or now >= status.inflation_retry_at
+        ) and (
+            (status.inflation_checked_at or unchecked) <= oldest_check
+            or (recent_enabled and (inventory.inflation_month or "") < month)
+        )
         due = [
             pair
             for pair in inventory.pairs
             if (recent_enabled and pair.recent_from is not None)
-            or status.left_checked_at.get(pair.series_id, datetime.min.replace(tzinfo=UTC))
-            <= oldest_check
+            or status.left_checked_at.get(pair.series_id, unchecked) <= oldest_check
+            or (pair.macro and inflation_due)
         ]
         if due and (status.next_retry_at is None or now >= status.next_retry_at):
-            if recent_enabled:
-                due.sort(key=lambda pair: pair.recent_from is None)
             return self._download(status, target, due, recent_enabled=recent_enabled)
         if due:
             for item in status.missing:
                 item.reason = previous_reasons.get((item.ticker, item.currency), "pending")
+        elif (
+            recent_enabled
+            and any(pair.macro for pair in inventory.pairs)
+            and ((inventory.inflation_month or "") < month)
+        ):
+            status.state = "waiting"
+            status.next_retry_at = status.inflation_retry_at
         elif not recent_enabled:
             status.state = "skipped"
             status.next_retry_at = None
@@ -288,13 +367,16 @@ class MonthlyRefresh:
         extensions: list[HistoryExtension] = []
         checked = set()
         failed = False
+        queue = {pair.series_id: pair for pair in due}
         service = ReturnPairService(self.settings, self.repository)
         try:
             urls = service.individual.public_page_index()
-            for pair in due:
+            while queue:
                 if self.stopping.is_set():
                     failed = True
                     break
+                pair = self._next_pair(queue, recent_enabled)
+                del queue[pair.series_id]
                 key = (pair.ticker, pair.currency)
                 status.processed_pairs += 1
                 try:
@@ -304,7 +386,10 @@ class MonthlyRefresh:
                             .join(Instrument, ReturnSeries.instrument_id == Instrument.id)
                             .where(ReturnSeries.id == pair.series_id)
                         ).one()
-                    data = service.extract_existing(instrument, series, urls)
+                    if pair.macro:
+                        data, macro = service.extract_bil_with_inflation(instrument, series, urls)
+                    else:
+                        data, macro = service.extract_existing(instrument, series, urls), None
                     with self.factory.begin() as session:
                         result = self.repository.extend_history(
                             session,
@@ -314,6 +399,17 @@ class MonthlyRefresh:
                             recent_through=target,
                         )
                         checked_at = self.now()
+                        if pair.macro:
+                            status.inflation_retry_at = checked_at + cooldown
+                            if macro is not None:
+                                rows, snapshot = macro
+                                try:
+                                    with session.begin_nested():
+                                        refresh_macro(session, rows, data, snapshot)
+                                except ValueError as exc:
+                                    logger.warning("Inflation refresh was deferred: %s", exc)
+                                else:
+                                    status.inflation_checked_at = checked_at
                         status.last_successful_extension_check = checked_at
                         status.left_checked_at[pair.series_id] = checked_at
                         if result.prepended and result.previous_start and result.new_start:
@@ -369,6 +465,7 @@ class MonthlyRefresh:
 
         inventory = self._inventory(target)
         status.latest_month, status.history_revision = inventory.latest_month, inventory.revision
+        status.latest_published_inflation_month = inventory.inflation_month
         status.missing = inventory.missing()
         for item in status.missing:
             previous = pending.get((item.ticker, item.currency))
@@ -379,10 +476,15 @@ class MonthlyRefresh:
         status.updated_instruments = len(updated - missing_symbols)
         needs_retry = len(checked) < len(due) or (recent_enabled and bool(status.missing))
         now = self.now()
-        status.next_retry_at = now + cooldown if needs_retry else None
+        inflation_pending = (
+            recent_enabled
+            and any(pair.macro for pair in due)
+            and (inventory.inflation_month or "") < (status.target_month or "")
+        )
+        status.next_retry_at = now + cooldown if needs_retry or inflation_pending else None
         if failed:
             status.state = "failed"
-        elif needs_retry:
+        elif needs_retry or inflation_pending:
             status.state = "waiting"
         else:
             status.state = "current" if recent_enabled else "skipped"

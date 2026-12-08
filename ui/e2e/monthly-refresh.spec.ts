@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import type { RefreshPriority } from "../src/lib/api";
 
 test("shows refresh progress while the site and its labs open", async ({
   page,
@@ -12,6 +14,7 @@ test("shows refresh progress while the site and its labs open", async ({
         state: published ? "current" : "updating",
         target_month: "2026-11",
         latest_month: published ? "2026-11" : "2026-10",
+        latest_published_inflation_month: published ? "2026-10" : "2026-09",
         missing_instruments: published ? 0 : 1,
         total_pairs: 1,
         processed_pairs: published ? 1 : 0,
@@ -71,6 +74,60 @@ test("shows refresh progress while the site and its labs open", async ({
   await expect(page.getByText(/Обновлено инструментов 1/)).toBeVisible();
   await expect(page.getByText(/Добавлено наблюдений 1476/)).toBeVisible();
   await expect(
+    page.getByText(/Опубликованная инфляция по 2026-10/),
+  ).toBeVisible();
+  await expect(
     page.getByRole("row", { name: /VTI CAD 1973-01-31 1850-01-31 1476/ }),
   ).toBeVisible();
+});
+
+test("promotes assets visible in the picker and selected for the portfolio", async ({
+  page,
+}) => {
+  const manifest = JSON.parse(
+    await readFile("public/demo/manifest.json", "utf8"),
+  );
+  const catalog = manifest.catalog;
+  const available = catalog.instruments.find(
+    (item: { ticker: string }) => item.ticker === "VTI",
+  );
+  const fallback = {
+    ...catalog.instruments[0],
+    id: 9999,
+    ticker: "XYZ_PRIORITY",
+    name: "Visible priority fixture",
+  };
+  await page.route("**/api/v1/analytics/catalog", (route) =>
+    route.fulfill({
+      json: { ...catalog, instruments: [...catalog.instruments, fallback] },
+    }),
+  );
+  await page.route("**/api/v1/analytics/data-preview", (route) =>
+    route.fulfill({
+      status: 422,
+      json: { detail: "No calculation needed for this test." },
+    }),
+  );
+  let priorities: RefreshPriority | undefined;
+  await page.route("**/api/v1/returns-refresh", (route) => {
+    if (route.request().method() === "POST" && route.request().postData()) {
+      priorities = route.request().postDataJSON();
+    }
+    return route.fulfill({ json: { state: "updating", missing: [] } });
+  });
+  await page.goto("/");
+  await expect(page.locator(".js-plotly-plot").first()).toBeVisible();
+  await page.getByRole("button", { name: "Live", exact: true }).click();
+  await expect.poll(() => priorities?.portfolio_ids).toContain(available.id);
+  const picker = page.getByRole("combobox", { name: "Тикер 4", exact: true });
+  await picker.click();
+  await picker.fill("XYZ_PRIORITY");
+  const choice = page
+    .getByRole("listbox")
+    .getByRole("option", { name: /XYZ_PRIORITY/ });
+  await expect(choice).toBeVisible();
+  await expect.poll(() => priorities?.visible_ids).toEqual([fallback.id]);
+  await choice.click();
+  await expect.poll(() => priorities?.portfolio_ids).toContain(fallback.id);
+  await expect.poll(() => priorities?.visible_ids).toEqual([]);
 });

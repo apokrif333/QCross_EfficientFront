@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Instrument } from "../types";
 import { allocationError, emptyRow, type AssetRow } from "../lib/allocations";
 
@@ -8,6 +8,7 @@ function InstrumentPicker({
   taken,
   locked,
   onSelect,
+  onVisible,
   index,
 }: {
   value: number | null;
@@ -15,12 +16,14 @@ function InstrumentPicker({
   taken: number[];
   locked: boolean;
   onSelect: (id: number | null) => void;
+  onVisible?: (ids: number[]) => void;
   index: number;
 }) {
   const [open, setOpen] = useState(false),
     [query, setQuery] = useState(""),
     [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null),
+    menu = useRef<HTMLDivElement>(null),
     listId = useId();
   const selected = instruments.find((i) => i.id === value);
   const filtered = instruments.filter((i) =>
@@ -33,6 +36,26 @@ function InstrumentPicker({
       (a.category ?? "Другие").localeCompare(b.category ?? "Другие") ||
       a.ticker.localeCompare(b.ticker),
   );
+  function reportVisible(list: HTMLDivElement) {
+    const { top, bottom } = list.getBoundingClientRect();
+    onVisible?.(
+      Array.from(
+        list.querySelectorAll<HTMLElement>("[data-instrument-id]"),
+        (row) => {
+          const bounds = row.getBoundingClientRect();
+          return bounds.bottom > top && bounds.top < bottom
+            ? Number(row.dataset.instrumentId)
+            : 0;
+        },
+      ).filter(Boolean),
+    );
+  }
+  const visibleKey = ordered.map((i) => i.id).join(",");
+  useEffect(() => {
+    if (!open || !menu.current) return;
+    reportVisible(menu.current);
+    return () => onVisible?.([]);
+  }, [open, visibleKey, onVisible]);
   const choose = (id: number) => {
     onSelect(id);
     setOpen(false);
@@ -123,6 +146,8 @@ function InstrumentPicker({
           role="listbox"
           aria-label={`Инструменты строки ${index + 1}`}
           className="instrument-menu"
+          ref={menu}
+          onScroll={(event) => reportVisible(event.currentTarget)}
         >
           {ordered.length === 0 && (
             <p className="hint">Инструменты не найдены.</p>
@@ -139,6 +164,7 @@ function InstrumentPicker({
                       <button
                         type="button"
                         role="option"
+                        data-instrument-id={i.id}
                         id={`${listId}-${i.id}`}
                         aria-selected={i.id === value}
                         aria-disabled={disabled}
@@ -170,11 +196,13 @@ export default function AssetBuilder({
   instruments,
   locked,
   onChange,
+  onVisibleInstruments,
 }: {
   rows: AssetRow[];
   instruments: Instrument[];
   locked: boolean;
   onChange: (rows: AssetRow[]) => void;
+  onVisibleInstruments?: (ids: number[]) => void;
 }) {
   const selected = rows.filter((r) => r.instrumentId !== null),
     total = selected.reduce((n, r) => n + Number(r.allocation || 0), 0),
@@ -212,6 +240,7 @@ export default function AssetBuilder({
             instruments={instruments}
             taken={selected.map((r) => r.instrumentId!)}
             locked={locked}
+            onVisible={onVisibleInstruments}
             onSelect={(instrumentId) =>
               update(r.key, {
                 instrumentId,

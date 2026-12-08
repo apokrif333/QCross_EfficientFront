@@ -39,6 +39,22 @@ def test_substitution_checks_class_and_overlap_and_deduplicates_equal_weights():
     assert 2 in stability.candidate_sets(source, 0.02, 20)[0]
 
 
+def test_substitution_ignores_volatility_outside_longest_common_window():
+    original = np.tile([-0.03, 0.04], 10)
+    matching = original.copy()
+    matching[12:16] = np.nan
+    matching[16:] *= 20
+    different = 2 * original
+    different[12:16] = np.nan
+    source = {
+        "values": np.column_stack((original, matching, different)),
+        "assets": [{"class": "Equity"}] * 3,
+        "originals": [0],
+    }
+    assert stability.candidate_sets(source, 0.02, 12) == [[0, 1]]
+    assert stability.candidate_sets(source, 0.02, 13) == [[0]]
+
+
 def test_joint_bootstrap_and_matched_moments(panel):
     values = panel.values
     indices = np.array(
@@ -243,7 +259,12 @@ def test_api_reuses_identical_packs_under_changed_costs(panel, settings, session
             assert response.status_code == 202, response.text
             job = wait_result(client, response.json())
             assert job["status"] == "completed", job
-            return job["result"]["data"]
+            result = job["result"]
+            versions = result["reproducibility"]["data_versions"]
+            assert versions
+            if kind == "samples":
+                assert result["data"]["data_versions"] == versions
+            return result["data"]
 
         request = {
             "weights": {"1": 0.6, "2": 0.4},

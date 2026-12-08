@@ -39,6 +39,7 @@ def calibration_panel(body, session):
         return_basis=body.return_basis,
         risk_free_source="fixed_annual",
         risk_free_rate=0,
+        align_local_tail=True,
     )
     inflation = panel.reference_metadata.get("inflation_observations", [])
     unavailable = [month for month, _, status in inflation if status.startswith("assumed_zero")]

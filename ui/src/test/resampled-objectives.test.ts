@@ -32,7 +32,6 @@ it("submits global Target Return without a target for Resampled Frontier", async
   const result = saved("resampled-frontier", "resampled-frontier.json").result;
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ state: "current" }))
     .mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -50,7 +49,7 @@ it("submits global Target Return without a target for Resampled Frontier", async
     vi.fn(),
     new AbortController().signal,
   );
-  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
     objective: "target_return",
     target_return: null,
   });
@@ -66,7 +65,6 @@ it("preserves explicit Target Return Bootstrap objective lists in API payloads",
   };
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ state: "current" }))
     .mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -83,7 +81,7 @@ it("preserves explicit Target Return Bootstrap objective lists in API payloads",
     );
   vi.stubGlobal("fetch", fetch);
   await runJob("bootstrap", request, vi.fn(), new AbortController().signal);
-  expect(JSON.parse(fetch.mock.calls[1][1].body).bootstrap_objectives).toEqual([
+  expect(JSON.parse(fetch.mock.calls[0][1].body).bootstrap_objectives).toEqual([
     "target_return",
     "gmv",
   ]);

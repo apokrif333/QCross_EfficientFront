@@ -165,6 +165,18 @@ class LazyPortfolioReturnsService:
         currency = instrument.currency
         if currency is None:
             raise ReturnExtractionError("Native currency is not supplied by the catalog")
+        page = self.fetch_native_page(url)
+        data = parse_returns(
+            page.html,
+            symbol=instrument.source_symbol,
+            currency=currency,
+            source_url=page.url,
+            extracted_at=page.fetched_at,
+        )
+        self.record_native_snapshot(data, page, save_raw=save_raw)
+        return data
+
+    def fetch_native_page(self, url: str) -> FetchedPage:
         page = self.fetch(url)
         if page.url.rstrip("/").endswith("-dividend-yield"):
             candidates = {
@@ -178,31 +190,28 @@ class LazyPortfolioReturnsService:
                     "Dividend page lacks one explicit historical-return link"
                 )
             page = self.fetch(candidates.pop())
-        snapshot = None
-        if self.settings.returns_save_raw_snapshots if save_raw is None else save_raw:
-            snapshot = save_snapshot(
-                self.settings.raw_snapshot_dir / "individual_pages",
-                page.content,
-                symbol=instrument.source_symbol,
-                currency=currency,
-                method="individual_page",
-                captured_at=page.fetched_at,
-            )
         if urlsplit(page.url).path.rstrip("/") == "/etf":
             raise ReturnExtractionError(
                 f"Published detail link redirected to ETF directory; no instrument data at {url}"
             )
-        data = parse_returns(
-            page.html,
-            symbol=instrument.source_symbol,
-            currency=currency,
-            source_url=page.url,
-            extracted_at=page.fetched_at,
-        )
-        data.snapshot_path = str(snapshot) if snapshot else None
+        return page
+
+    def record_native_snapshot(
+        self, data: ExtractedReturns, page: FetchedPage, *, save_raw: bool | None = None
+    ) -> None:
+        if self.settings.returns_save_raw_snapshots if save_raw is None else save_raw:
+            data.snapshot_path = str(
+                save_snapshot(
+                    self.settings.raw_snapshot_dir / "individual_pages",
+                    page.content,
+                    symbol=data.source_symbol,
+                    currency=data.currency,
+                    method="individual_page",
+                    captured_at=page.fetched_at,
+                )
+            )
         data.snapshot_sha256 = hashlib.sha256(page.content).hexdigest()
         data.snapshot_encoding = page.encoding
-        return data
 
     def run(
         self,

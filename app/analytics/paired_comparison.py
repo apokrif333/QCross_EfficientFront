@@ -51,6 +51,7 @@ def compare_validation(
     assets,
     *,
     user_metrics=None,
+    optimized_metrics=None,
     include_wealth=False,
     **simulation_options,
 ):
@@ -73,8 +74,12 @@ def compare_validation(
     if trained.weights is None:
         return record
     record["weights"] = dict(zip(assets, trained.weights.tolist(), strict=True))
-    record["optimized"] = validation_metrics(
-        values, trained.weights, risk_free, include_wealth=include_wealth, **simulation_options
+    record["optimized"] = (
+        optimized_metrics
+        if optimized_metrics is not None and not include_wealth
+        else validation_metrics(
+            values, trained.weights, risk_free, include_wealth=include_wealth, **simulation_options
+        )
     )
     if include_wealth:
         record.setdefault("wealth_log_f32", {})["optimized"] = _encode_wealth(

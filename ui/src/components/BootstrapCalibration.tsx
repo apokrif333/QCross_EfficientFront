@@ -16,6 +16,7 @@ import {
   type CalibrationResult,
 } from "../lib/calibration";
 import CalibrationResults from "./CalibrationResults";
+import { historyChanged, StaleHistoryNotice } from "./MonthlyHistoryStatus";
 
 type RecordedResult = { result: CalibrationResult; jobId?: string };
 type Operation = "preview" | "calibration" | "holdout";
@@ -222,11 +223,13 @@ export default function BootstrapCalibration({
   mode,
   instruments,
   onUseLength,
+  historyVersions,
 }: {
   request: ApiRequest;
   mode: Mode;
   instruments: Instrument[];
   onUseLength: (length: number) => void;
+  historyVersions?: Record<string, string>;
 }) {
   const [settings, setSettings] = useState(CALIBRATION_DEFAULTS);
   const [basis, setBasis] = useState<CalibrationRequest["return_basis"] | null>(
@@ -545,6 +548,11 @@ export default function BootstrapCalibration({
       )}
       {record && (
         <>
+          {historyChanged(
+            record.result.reproducibility.data_versions as
+              Record<string, string> | undefined,
+            historyVersions,
+          ) && <StaleHistoryNotice />}
           <CalibrationResults
             key={record.jobId ?? "demo"}
             {...record}

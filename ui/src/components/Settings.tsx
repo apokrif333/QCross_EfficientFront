@@ -335,8 +335,15 @@ export default function Settings({
           >
             <input
               type="number"
-              value={(value.target_return ?? 0) * 100}
-              onChange={(e) => set("target_return", +e.target.value / 100)}
+              value={
+                value.target_return == null ? "" : value.target_return * 100
+              }
+              onChange={(e) =>
+                set(
+                  "target_return",
+                  e.target.value === "" ? null : +e.target.value / 100,
+                )
+              }
             />
           </HelpField>
         )}

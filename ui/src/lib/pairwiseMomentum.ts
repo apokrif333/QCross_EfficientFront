@@ -48,6 +48,7 @@ export interface BestMomentum {
 }
 
 export interface MomentumResult {
+  reproducibility?: { data_versions?: Record<string, string> };
   sample_sha256: string;
   warmup_months: number;
   scopes: MomentumScope[];

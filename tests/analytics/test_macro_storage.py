@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -8,11 +8,17 @@ from sqlalchemy import select
 from app.analytics.data_loader import attach_references, load_returns
 from app.analytics.models import AnalyticsError
 from app.analytics.provenance import panel_provenance
+from app.db.history import current_history
 from app.db.models import Instrument, MonthlyReturn, ReturnSeries
 from app.db.models.reference import ReferenceObservation, ReferenceRevision, ReferenceSeries
+from app.ingestion.lazyportfolio.client import FetchedPage
 from app.ingestion.lazyportfolio.inflation import extract_inflation
 from app.ingestion.lazyportfolio.macro_service import INFLATION, refresh
+from app.ingestion.lazyportfolio.monthly_refresh import MonthlyRefresh
+from app.ingestion.lazyportfolio.return_pairs import ReturnPairService
+from app.repositories.returns import ReturnRepository
 from tests.analytics.test_deterministic import seed_database
+from tests.analytics.test_macro import rewritten, source_state
 
 
 def seed_macro(session_factory, panel):
@@ -103,6 +109,101 @@ def test_reference_refresh_revisions_idempotence(session_factory, panel):
         )
 
 
+def test_bil_nominal_and_inflation_reuse_one_native_page(
+    settings, session_factory, panel, monkeypatch
+):
+    _, source, _ = seed_macro(session_factory, panel)
+    service = ReturnPairService(
+        settings, ReturnRepository(session_factory, source="lazyportfolioetf")
+    )
+    html, _, _ = source_state()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return FetchedPage(
+            url=url,
+            html=html,
+            content=html.encode(),
+            encoding="utf-8",
+            fetched_at=source.extracted_at,
+        )
+
+    monkeypatch.setattr(service.individual, "fetch", fetch)
+    with session_factory() as session:
+        instrument = session.get(Instrument, 99)
+    series = service.repository.series(99, "USD")
+    nominal, (rows, _) = service.extract_bil_with_inflation(instrument, series, {})
+    assert calls == [instrument.source_url]
+    assert nominal.end_date == rows[-1].month
+    assert rows[-1].status == "assumed_zero_unpublished"
+
+
+def test_background_retries_unpublished_inflation_with_nominal_history_current(
+    settings, session_factory, panel, monkeypatch
+):
+    rows, nominal, snapshot = seed_macro(session_factory, panel)
+    with session_factory.begin() as session:
+        refresh(session, rows[1:], nominal, snapshot)
+        before, _ = current_history(session)
+        old_real = panel_provenance(
+            attach_references(session, load_returns(session, [1, 2, 3]), return_basis="real")
+        )["reference_panel_sha256"]
+    clock = datetime(2026, 11, 5, 12, tzinfo=UTC)
+    service = MonthlyRefresh(
+        settings, session_factory.kw["bind"], session_factory, now=lambda: clock
+    )
+    calls = []
+    published = False
+
+    def fetch(*args):
+        calls.append(clock)
+        if not published:
+            return nominal, (rows, snapshot)
+        _, source, arrays = source_state()
+        n, r = arrays["capitalBase"], arrays["capitalNoInfl"]
+        r[-1] = Decimal(n[-1]) * Decimal(r[-2]) / (Decimal(n[-2]) * Decimal("1.002"))
+        published_rows, data, digest = extract_inflation(
+            rewritten(source) + "\nUS Inflation is updated to Oct 2026.",
+            source_url=nominal.source_url,
+            extracted_at=clock,
+            require_publication_date=True,
+        )
+        return data, (published_rows, digest)
+
+    monkeypatch.setattr(ReturnPairService, "extract_bil_with_inflation", fetch)
+    first = service._run()
+    assert first.state == "waiting" and first.missing == []
+    assert first.latest_published_inflation_month == "2026-09"
+    assert service._run().state == "waiting" and len(calls) == 1
+    clock += timedelta(minutes=16)
+    published = True
+    second = service._run()
+    assert second.state == "current" and len(calls) == 2
+    assert second.latest_published_inflation_month == "2026-10"
+    assert second.history_revision != first.history_revision
+    with session_factory() as session:
+        versions, _ = current_history(session)
+        assert {k: v for k, v in versions.items() if k != "inflation"} == {
+            k: v for k, v in before.items() if k != "inflation"
+        }
+        published_month = session.scalar(
+            select(ReferenceObservation).where(ReferenceObservation.month == rows[-1].month)
+        )
+        assert published_month.status == "published"
+        assert float(published_month.value) == pytest.approx(0.002, abs=1e-12)
+        series = session.scalar(
+            select(ReferenceSeries).where(ReferenceSeries.series_code == INFLATION)
+        )
+        assert series.start_date == rows[0].month
+        assert (
+            panel_provenance(
+                attach_references(session, load_returns(session, [1, 2, 3]), return_basis="real")
+            )["reference_panel_sha256"]
+            != old_real
+        )
+
+
 def test_alignment_transformation_fingerprints_and_unknown_gaps(session_factory, panel):
     import numpy as np
 
@@ -173,6 +274,27 @@ def test_macro_api_jobs(endpoint, basis, source, session_factory, panel, setting
         assert result["status"] == "completed", result
         assert result["result"]["return_basis"] == basis
         assert result["result"]["risk_free_source"] == source
+
+
+def test_calculation_can_use_common_local_tail_while_inflation_refreshes(session_factory, panel):
+    rows, nominal, snapshot = seed_macro(session_factory, panel)
+    last_available = panel.returns.index[-2]
+    with session_factory.begin() as session:
+        refresh(
+            session,
+            [row for row in rows if row.month <= last_available.end_time.date()],
+            nominal,
+            snapshot,
+        )
+        result = attach_references(
+            session,
+            load_returns(session, [1, 2, 3]),
+            return_basis="real",
+            align_local_tail=True,
+        )
+        assert result.returns.index[-1] == last_available
+        assert len(result.inflation_factors) == len(result.returns)
+        assert any(str(last_available) in warning for warning in result.warnings)
 
 
 def test_new_default_and_legacy_fixed_semantics():

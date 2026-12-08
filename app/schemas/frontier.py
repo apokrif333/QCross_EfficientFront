@@ -352,6 +352,34 @@ class FoldRead(BaseModel):
     diagnostics: dict[str, Any]
 
 
+class ConsensusFoldRead(BaseModel):
+    fold: int
+    validation: dict[str, Any]
+    individual_status: str
+    individual_value: float | None
+    consensus_value: float | None
+    regret: float | None
+    constraint_satisfied: bool | None
+    constraint_violation: float | None = None
+    minimum_return: float | None = None
+    consensus_modeled_return: float | None = None
+    volatility_limit: float | None = None
+    consensus_modeled_volatility: float | None = None
+    risk_budget_source: str | None = None
+    covariance_parameters: dict[str, Any] | None = None
+    reason: str | None = None
+
+
+class ConsensusPortfolioRead(BaseModel):
+    evaluation: Literal["retrospective_validation_optimization"]
+    weights: dict[str, float] | None
+    weights_comparison: dict[str, dict[str, float] | None]
+    status: str
+    diagnostics: dict[str, Any]
+    regret: dict[str, float] | None
+    folds: list[ConsensusFoldRead]
+
+
 class CrossValidationResult(AnalyticsResultBase):
     cv_folds: int
     methodology: Literal["bidirectional_one_sided_block_kfold"]
@@ -368,6 +396,8 @@ class CrossValidationResult(AnalyticsResultBase):
     folds: list[FoldRead]
     ensemble: PortfolioRead | None
     stability: dict[str, Any] | None
+    cross_fold_consensus: dict[Objective, ConsensusPortfolioRead] | None = None
+    validation_competitors: dict[Objective, dict[str, dict[str, Any]]] | None = None
 
 
 class BootstrapObjectiveRead(BaseModel):

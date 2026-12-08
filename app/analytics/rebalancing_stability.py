@@ -61,7 +61,7 @@ def candidate_sets(source, tolerance, minimum_months):
             if stop - start < minimum_months:
                 continue
             # Compare both instruments on exactly the same observed months.
-            vol = values[common][:, [original, index]].std(axis=0, ddof=1) * np.sqrt(12)
+            vol = values[start:stop, [original, index]].std(axis=0, ddof=1) * np.sqrt(12)
             if abs(vol[1] - vol[0]) <= tolerance * vol[0] + 1e-12:
                 choices.append(index)
         eligible.append(choices)
@@ -241,7 +241,13 @@ def diagnostics(values, indices, method, assets):
 
 
 def generate_stability(
-    source, *, _directory, settings, _report_progress=None, _history_revision=None
+    source,
+    *,
+    _directory,
+    settings,
+    _report_progress=None,
+    _history_revision=None,
+    _sample_history_versions=None,
 ):
     weights = source["weights"]
     rng = np.random.default_rng(settings["random_seed"])
@@ -306,6 +312,7 @@ def generate_stability(
     meta = {
         **{key: source[key] for key in ("assets", "weights", "months", "return_basis")},
         "history_revision": _history_revision,
+        "data_versions": _sample_history_versions,
         "settings": settings,
         "notes": notes,
         "diagnostics": check,
@@ -328,6 +335,7 @@ def generate_stability(
     return {
         "sample_id": sample_id,
         "history_revision": _history_revision,
+        "data_versions": _sample_history_versions,
         "count": len(selections) if historical else len(indices),
         "rules": [{"id": key, "label": rule[0]} for key, rule in RULES.items()],
         "period": [source["months"][0], source["months"][-1]],
@@ -398,14 +406,27 @@ def json_numbers(values):
 
 
 def analyze_stability(
-    _panel, *, _directory, sample_id, settings, _report_progress=None, _history_revision=None
+    _panel,
+    *,
+    _directory,
+    sample_id,
+    settings,
+    _report_progress=None,
+    _history_revision=None,
+    _current_history_versions=None,
 ):
     path = Path(_directory) / f"{sample_id}.npz"
     if not path.is_file():
         raise AnalyticsError("Сохранённая выборка недоступна. Создайте её заново.")
     with np.load(path, allow_pickle=False) as pack:
         meta = json.loads(pack["meta"].item())
-        if _history_revision is not None and meta.get("history_revision") != _history_revision:
+        used = meta.get("data_versions")
+        stale = (
+            any(_current_history_versions.get(key) != version for key, version in used.items())
+            if _current_history_versions is not None and used is not None
+            else _history_revision is not None and meta.get("history_revision") != _history_revision
+        )
+        if stale:
             raise AnalyticsError("История доходностей обновилась. Сформируйте выборку заново.")
         values, rf, inflation = (pack[key] for key in ("values", "risk_free", "inflation"))
         indices, selections, spans = (pack[key] for key in ("indices", "selections", "spans"))
@@ -486,5 +507,5 @@ def analyze_stability(
         "rows": output,
         "settings": settings,
         "return_basis": meta["return_basis"],
-        "reproducibility": {},
+        "reproducibility": {"data_versions": used or {}},
     }

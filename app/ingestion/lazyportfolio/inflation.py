@@ -1,6 +1,8 @@
 """Inflation from the original BIL capital arrays, using exact Decimal ratios."""
 
 import hashlib
+import re
+from calendar import month_abbr
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, localcontext
@@ -8,12 +10,14 @@ from decimal import Decimal, localcontext
 from app.ingestion.lazyportfolio.returns_models import ReturnExtractionError
 from app.ingestion.lazyportfolio.returns_parser import embedded_state, parse_returns, shift_month
 
-# Maintained publication exceptions, NOT a numerical zero detector. Remove/resolve
-# explicitly when source publication is confirmed; never infer status from magnitude.
+# Exceptions used for archived HTML without a publication date. Real zeros can
+# occur in published data, so publication status is independent of magnitude.
 UNPUBLISHED = {
     "2025-10": "Missing published observation in the investigated source dataset",
     "2026-10": "Unpublished in the verified October 2026 source snapshot",
 }
+
+PUBLICATION_DATE = re.compile(r"\bUS Inflation is updated to\s+([A-Za-z]+)\s+(\d{4})\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -24,12 +28,26 @@ class InflationObservation:
 
 
 def extract_inflation(
-    html: str, *, source_url: str, extracted_at: datetime, published_months: tuple[str, ...] = ()
+    html: str,
+    *,
+    source_url: str,
+    extracted_at: datetime,
+    published_months: tuple[str, ...] = (),
+    require_publication_date: bool = False,
 ) -> tuple[list, object, str]:
     nominal = parse_returns(
         html, symbol="BIL", currency="USD", source_url=source_url, extracted_at=extracted_at
     )
     state = embedded_state(html)
+    publication = PUBLICATION_DATE.search(html)
+    months = {name.lower(): index for index, name in enumerate(month_abbr) if name}
+    through = None
+    if publication and (number := months.get(publication[1][:3].lower())):
+        through = f"{publication[2]}-{number:02}"
+    if require_publication_date and through is None:
+        raise ReturnExtractionError(
+            "The source did not declare the last published US inflation month"
+        )
     portfolio = next(
         p
         for p in state["portfolios"].values()
@@ -60,7 +78,14 @@ def extract_inflation(
             context.prec = 60
             for i, observation in enumerate(nominal.observations, 1):
                 month = str(observation.date)[:7]
-                provisional = month in UNPUBLISHED and month not in published_months
+                # The missing October 2025 release is an internal historical exception.
+                # The newer October 2026 placeholder expires when the source cutoff advances.
+                unpublished = (
+                    month in UNPUBLISHED
+                    if through is None
+                    else month > through or month == "2025-10"
+                )
+                provisional = unpublished and month not in published_months
                 value = Decimal(0) if provisional else n[i] * r[i - 1] / (r[i] * n[i - 1]) - 1
                 status = (
                     "assumed_zero_unpublished"

@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.analytics.data_loader import load_returns
 from app.analytics.models import AnalyticsError
+from app.db.history import track_series
 from app.db.models import MonthlyReturn
 from app.ingestion.lazyportfolio.macro_service import bil_series
 
@@ -33,6 +34,7 @@ def load_control_panel(session, panel, config):
             bil = bil_series(session)
         except ValueError as exc:
             raise AnalyticsError(str(exc)) from exc
+        track_series(bil)
         key = str(bil.instrument_id)
         amount = config["hedge_weights"].pop("BIL_REFERENCE")
         config["hedge_weights"][key] = config["hedge_weights"].get(key, 0) + amount

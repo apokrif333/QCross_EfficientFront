@@ -174,6 +174,37 @@ assets and folds; maximum deviation is the largest such value. Allocation turnov
 relative to the original is `0.5*sum(abs(w_fold - w_original))`, averaged across
 folds. Constraint-hit frequencies use absolute weight tolerance `1e-6`.
 
+### Cross-Fold Consensus Portfolio
+
+The same CV job also fits a single vector of Consensus weights on the Validation
+folds for the objective selected in the calculation settings. Each fold supplies
+its own expected returns, covariance estimate, and
+individual optimum. The optimizer minimizes the arithmetic mean of the fold
+regrets with equal fold weights. For GMV and Target Return, regret is the
+candidate's annualized variance minus the fold minimum. For Max Sharpe and My
+Portfolio, regret is the fold optimum minus the candidate's modeled Sharpe or
+annualized arithmetic return, respectively.
+
+Target Return enforces the requested minimum return on every fold. Set the
+annual target before running CV to enable this result. My Portfolio enforces
+each fold's volatility cap using the same risk-budget convention as the
+existing comparison. For a passive user portfolio, the cap uses that fold's
+covariance estimate. For a controlled user portfolio, the cap uses the user's
+realized Net volatility on the fold and the Consensus risk uses modeled
+volatility. An infeasible fold, jointly infeasible constraints, or inadequate
+history for the chosen covariance estimator is reported in the result. CV
+Linear Shrinkage uses the selected K and its existing history requirements
+independently on each Validation fold.
+
+The convex problems use CVXPY. Max Sharpe uses deterministic, constrained
+multistart optimization with feasibility checks; it has no global guarantee.
+The separate comparison simulates fixed Consensus target weights on each
+Validation fold with the same rebalance and cost settings used for Train →
+Validation. Its displayed metrics are realized Net outcomes. Consensus is a
+retrospective optimization on the same folds used for its evaluation. Train →
+Validation remains the default comparison. Both competitors use the CV job's
+selected objective.
+
 ## Stationary bootstrap and resampling
 
 Only [Politis and Romano's (1994) Stationary Bootstrap](https://doi.org/10.1080/01621459.1994.10476870)

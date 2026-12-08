@@ -77,6 +77,7 @@ def _load_panel(body: AnalyticsRequest, session: Session, *, sample=None) -> Ret
         return_basis=body.return_basis,
         risk_free_source=body.risk_free_source,
         risk_free_rate=body.risk_free_rate,
+        align_local_tail=sample is None,
     )
     transform_control_panel(panel)
     return panel

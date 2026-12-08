@@ -31,11 +31,10 @@ import type {
 } from "./calibration";
 const BASE = import.meta.env.VITE_API_BASE_URL || "";
 const REFRESH_PATH = "/api/v1/returns-refresh";
-const PREVIEW_PATHS = new Set([
-  "/api/v1/analytics/data-preview",
-  "/api/v1/analytics/stability-preview",
-  "/api/v1/analytics/bootstrap-calibration/preview",
-]);
+export interface RefreshPriority {
+  portfolio_ids: number[];
+  visible_ids: number[];
+}
 
 export interface MonthlyRefreshStatus {
   state:
@@ -49,6 +48,7 @@ export interface MonthlyRefreshStatus {
     | "disabled";
   target_month: string | null;
   latest_month: string | null;
+  latest_published_inflation_month?: string | null;
   missing_instruments: number;
   total_pairs: number;
   processed_pairs: number;
@@ -72,16 +72,27 @@ export interface MonthlyRefreshStatus {
   last_successful_extension_check?: string | null;
   next_retry_at: string | null;
   history_revision: string | null;
+  data_versions?: Record<string, string>;
 }
 
 export const historyIsRefreshing = (status?: MonthlyRefreshStatus) =>
   status?.state === "checking" || status?.state === "updating";
 
-export function getHistoryRefresh(trigger: boolean, signal?: AbortSignal) {
+export function getHistoryRefresh(
+  trigger: boolean,
+  signal?: AbortSignal,
+  priority?: RefreshPriority,
+) {
   return requestJson<MonthlyRefreshStatus>(
     REFRESH_PATH,
     {
       method: trigger ? "POST" : "GET",
+      ...(trigger && priority
+        ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(priority),
+          }
+        : {}),
     },
     signal,
   );
@@ -102,21 +113,6 @@ function waitForPoll(ms: number, signal?: AbortSignal) {
   });
 }
 
-async function awaitHistory(signal?: AbortSignal) {
-  try {
-    let status = await getHistoryRefresh(true, signal);
-    let delay = 150;
-    while (historyIsRefreshing(status)) {
-      await waitForPoll(delay, signal);
-      status = await getHistoryRefresh(false, signal);
-      delay = 1000;
-    }
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    // The server also checks history on the analytics route.
-  }
-}
-
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -131,12 +127,6 @@ export async function requestJson<T>(
   init: RequestInit = {},
   signal?: AbortSignal,
 ): Promise<T> {
-  if (
-    init.method === "POST" &&
-    path.startsWith("/api/v1/analytics/") &&
-    !PREVIEW_PATHS.has(path)
-  )
-    await awaitHistory(signal);
   const timeout = AbortSignal.timeout(15000);
   try {
     const response = await fetch(`${BASE}${path}`, {

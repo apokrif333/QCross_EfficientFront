@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from app.db.history import history_usage
+
 
 class JobCapacityError(RuntimeError):
     pass
@@ -80,6 +82,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
     }
     try:
         api_request = options.pop("_api_request", None)
+        versions = options.pop("_history_versions", {})
         progress = None
 
         def report_progress(update):
@@ -110,13 +113,16 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
             result = handlers[kind](panel, **options)
         if kind in {"stability-samples", "stability-analysis"}:
             result = {
-                "stability_lab": True, "reproducibility": result.pop("reproducibility"),
+                "stability_lab": True,
+                "reproducibility": result.pop("reproducibility"),
                 "data": result,
             }
         calibration_details = None
         if kind in CALIBRATION_KINDS:
             result, calibration_details = result
         result["reproducibility"]["api_request"] = api_request
+        if versions:
+            result["reproducibility"]["data_versions"] = versions
         result["reproducibility"]["random_seed"] = (
             api_request.get("random_seed") if api_request else None
         )
@@ -250,6 +256,8 @@ class AnalyticsJobs:
                     self._finish(job)
 
     def submit(self, panel, kind: str, options: dict) -> dict:
+        if "_history_versions" not in options and (used := history_usage.get()):
+            options = {**options, "_history_versions": dict(used)}
         with self.lock:
             self.refresh()
             running = sum(job.status == "running" for job in self.jobs.values())
@@ -367,7 +375,14 @@ class AnalyticsJobs:
                 for key in ("plateau_tolerance", "transaction_fee_rate", "capital_gains_tax_rate")
             }
             return self.submit(
-                panel, "pairwise-momentum-temporal", {**costs, **settings, "_api_request": settings}
+                panel,
+                "pairwise-momentum-temporal",
+                {
+                    **costs,
+                    **settings,
+                    "_api_request": settings,
+                    "_history_versions": options.get("_history_versions", {}),
+                },
             )
 
     def submit_pairwise_random(
@@ -432,6 +447,7 @@ class AnalyticsJobs:
             options = {
                 "user_weights": weights,
                 "_api_request": api_request,
+                "_history_versions": job.result["reproducibility"].get("data_versions", {}),
             }
             if isinstance(sample_indices, Path):
                 options["_bootstrap_validation_file"] = sample_indices

@@ -33,6 +33,7 @@ interface Distribution {
 }
 
 export interface StabilitySample {
+  data_versions?: Record<string, string> | null;
   sample_id: string;
   history_revision?: string | null;
   count: number;

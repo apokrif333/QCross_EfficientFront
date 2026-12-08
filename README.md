@@ -620,22 +620,28 @@ both checks whenever the latest month is missing. The backend inserts validated
 consecutive months at either end and leaves existing observations untouched.
 Catalog-only denominations still use the initial import workflow.
 
-Checks are triggered at backend startup, when opening the site or another
-analytics tab, and before analyses. The site opens while downloads run in the
-background. Analytical requests wait for the shared refresh before loading their
-data. SQLite workers share a lock beside the database. PostgreSQL workers share
-a database advisory lock. The dashboard shows progress, missing pairs and the
-last successful checks. It lists the old and new start dates and the number of
-months added in the most recent batch that extended history. The status API is
-`GET /api/v1/returns-refresh`, and
-`POST /api/v1/returns-refresh` starts or joins a background check.
+Backend startup, opening the site or a lab, and submitting an analysis trigger
+the same background worker. The queue checks portfolio assets, assets visible in
+the picker, BIL and inflation, then the remaining database pairs. New priorities
+take effect between downloads. SQLite workers share a file lock and PostgreSQL
+workers share an advisory lock. Each analysis reads one committed database
+snapshot and sends the captured arrays to its calculation process. In an ordinary
+calculation the latest usable month can be limited by local BIL or inflation
+coverage. Internal gaps remain errors.
+
+The dashboard shows progress, missing pairs, the last successful checks, the
+months added in the most recent historical expansion, and the last published
+inflation month. `GET /api/v1/returns-refresh` returns status and data versions.
+`POST /api/v1/returns-refresh` starts or joins the background check and optionally
+accepts `portfolio_ids` and `visible_ids`.
 
 When publication is incomplete or a request fails, another trigger can retry
 after `RETURNS_REFRESH_RETRY_SECONDS` (900 seconds by default). Set
 `RETURNS_REFRESH_ENABLED=false` to disable automatic checks. Saved results remain
-reproducible, and saved Bootstrap indices can be reused while their source panel
-is unchanged. Rebalancing Stability samples record the history version used to
-generate them.
+reproducible and carry the versions of their inputs. The UI marks a result as
+outdated when one of its source versions changes. Saved Bootstrap indices can be
+reused while their nominal source panel is unchanged. See the [macro analytics
+notes](docs/macro-analytics.md) for publication and revision handling.
 
 ### Returns architecture and tests
 

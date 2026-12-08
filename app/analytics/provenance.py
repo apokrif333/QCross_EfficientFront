@@ -67,6 +67,7 @@ def engine_identity() -> dict:
         "optimizer.py",
         "frontier.py",
         "cross_validation.py",
+        "consensus.py",
         "splitting.py",
         "bootstrap.py",
         "bootstrap_samples.py",

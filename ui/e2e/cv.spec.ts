@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("one-sided CV directions, periods and controls render on desktop and mobile", async ({
+test("one-sided CV overview and controls render on desktop and mobile", async ({
   page,
 }, testInfo) => {
   await page.route("**/api/**", (route) => route.abort());
@@ -17,10 +17,12 @@ test("one-sided CV directions, periods and controls render on desktop and mobile
   await expect(
     page.getByText(/Двунаправленная односторонняя блочная CV/),
   ).toBeVisible();
-  await expect(page.getByText("После проверки", { exact: true })).toHaveCount(
-    2,
-  );
-  await expect(page.getByText("До проверки", { exact: true })).toHaveCount(2);
+  await expect(
+    page.getByText(/Ретроспективные расстояния до границы/),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("columnheader", { name: "Train CAGR / vol / DD" }),
+  ).toHaveCount(0);
   await expect(page.getByLabel("Число CV-фолдов")).toHaveValue("4");
   await expect(
     page.getByRole("heading", {

@@ -1,7 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { requestJson, runJob } from "../lib/api";
+import { getHistoryRefresh, requestJson, runJob } from "../lib/api";
+import { historyChanged } from "../components/MonthlyHistoryStatus";
 import { saved } from "./fixtures";
 afterEach(() => vi.unstubAllGlobals());
+it("marks results stale only when one of their input series changes", () => {
+  const current = { "1": "same", "2": "new", inflation: "published" };
+  expect(historyChanged({ "1": "same" }, current)).toBe(false);
+  expect(
+    historyChanged({ "1": "same", inflation: "provisional" }, current),
+  ).toBe(true);
+  expect(historyChanged({ "2": "old" }, current)).toBe(true);
+});
 const reply = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status });
 it("surfaces validation and capacity errors", async () => {
@@ -19,7 +28,6 @@ it("never produces a result for failed or timed-out jobs", async () => {
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(reply({ state: "current" }))
         .mockResolvedValue(
           reply({ status, error: "solver failed", timeout_seconds: 300 }, 202),
         ),
@@ -40,7 +48,6 @@ it("returns incomplete responses honestly", async () => {
     "fetch",
     vi
       .fn()
-      .mockResolvedValueOnce(reply({ state: "current" }))
       .mockResolvedValueOnce(
         reply(
           { status: "completed", result_url: "/result", timeout_seconds: 300 },
@@ -60,40 +67,33 @@ it("returns incomplete responses honestly", async () => {
     ).status,
   ).toBe("incomplete");
 });
-it("waits for a monthly refresh before submitting analytics", async () => {
-  vi.useFakeTimers();
+it("submits analytics while the background refresh is active", async () => {
   const result = saved().result;
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(reply({ state: "updating" }, 202))
-    .mockResolvedValueOnce(reply({ state: "current" }))
     .mockResolvedValueOnce(
       reply({ status: "completed", result_url: "/result" }, 202),
     )
     .mockResolvedValueOnce(reply({ result }));
   vi.stubGlobal("fetch", fetch);
-  try {
-    const job = runJob(
-      "frontier",
-      saved().request,
-      vi.fn(),
-      new AbortController().signal,
-    );
-    await vi.advanceTimersByTimeAsync(149);
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      "/api/v1/returns-refresh",
-    ]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await job).toEqual(result);
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      "/api/v1/returns-refresh",
-      "/api/v1/returns-refresh",
-      "/api/v1/analytics/frontier",
-      "/result",
-    ]);
-  } finally {
-    vi.useRealTimers();
-  }
+  const priorities = { portfolio_ids: [1], visible_ids: [2, 3] };
+  expect((await getHistoryRefresh(true, undefined, priorities)).state).toBe(
+    "updating",
+  );
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(priorities);
+  const job = runJob(
+    "frontier",
+    saved().request,
+    vi.fn(),
+    new AbortController().signal,
+  );
+  expect(await job).toEqual(result);
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+    "/api/v1/returns-refresh",
+    "/api/v1/analytics/frontier",
+    "/result",
+  ]);
 });
 it("reports backend outage without a fallback success", async () => {
   vi.stubGlobal(

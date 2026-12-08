@@ -3,6 +3,7 @@ import {
   getHistoryRefresh,
   historyIsRefreshing,
   type MonthlyRefreshStatus,
+  type RefreshPriority,
 } from "../lib/api";
 
 const labels: Record<MonthlyRefreshStatus["state"], string> = {
@@ -22,15 +23,36 @@ const reasons = {
 };
 const timestamp = (value: string) => new Date(value).toLocaleString("ru-RU");
 
-export function useMonthlyHistory(tab: string) {
+export const historyChanged = (
+  used?: Record<string, string> | null,
+  current?: Record<string, string>,
+) =>
+  !!current &&
+  Object.keys(current).length > 0 &&
+  Object.entries(used ?? {}).some(([key, version]) => current[key] !== version);
+
+export function StaleHistoryNotice() {
+  return (
+    <p className="warning">
+      Данные для этого результата обновились. Запустите расчёт заново.
+    </p>
+  );
+}
+
+export function useMonthlyHistory(tab: string, priority?: RefreshPriority) {
   const [status, setStatus] = useState<MonthlyRefreshStatus>();
+  const priorityKey = priority ? JSON.stringify(priority) : "";
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read(trigger: boolean) {
       let delay = 10000;
       try {
-        const next = await getHistoryRefresh(trigger, controller.signal);
+        const next = await getHistoryRefresh(
+          trigger,
+          controller.signal,
+          trigger && priorityKey ? JSON.parse(priorityKey) : undefined,
+        );
         if (next.state in labels && !controller.signal.aborted) {
           setStatus(next);
           if (historyIsRefreshing(next)) delay = 1000;
@@ -42,12 +64,12 @@ export function useMonthlyHistory(tab: string) {
           timer = setTimeout(() => void read(false), delay);
       }
     }
-    void read(true);
+    timer = setTimeout(() => void read(true), 120);
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [tab]);
+  }, [tab, priorityKey]);
   return status;
 }
 
@@ -72,6 +94,7 @@ export default function MonthlyHistoryStatus({
         <div className="hint" role="status">
           Последний закрытый месяц в базе {status.latest_month ?? "—"} ·
           Проверяемый месяц {status.target_month ?? "—"}
+          {` · Опубликованная инфляция по ${status.latest_published_inflation_month ?? "—"}`}
           {status.total_pairs > 0 && (
             <>
               {` · Проверено пар ${status.processed_pairs} из ${status.total_pairs} · Обновлено инструментов ${status.updated_instruments}`}

@@ -18,6 +18,7 @@ import Plot from "./Plot";
 import AdaptiveTemporalStability from "./AdaptiveTemporalStability";
 import { drawdowns } from "./PortfolioPathCharts";
 import { useTableSort } from "./useTableSort";
+import { historyChanged, StaleHistoryNotice } from "./MonthlyHistoryStatus";
 
 const MARKET_NAMES: Record<string, string> = {
   all: "Все рынки",
@@ -391,10 +392,12 @@ export default function AdaptiveMomentumLab({
   mode,
   instruments,
   request,
+  historyVersions,
 }: {
   mode: Mode;
   instruments: Instrument[];
   request: ApiRequest;
+  historyVersions?: Record<string, string>;
 }) {
   const [config, setConfig] = useState(DEFAULT_MARKETS);
   const [settings, setSettings] = useState<AnalysisSettings>({
@@ -416,6 +419,7 @@ export default function AdaptiveMomentumLab({
   const [instrument, setInstrument] = useState("");
   const [path, setPath] = useState<ExampleResult>();
   const [real, setReal] = useState<RealResult>();
+  const [realVersions, setRealVersions] = useState<Record<string, string>>();
   const [work, setWork] = useState("");
   const [job, setJob] = useState<Job<unknown>>();
   const [error, setError] = useState("");
@@ -426,7 +430,7 @@ export default function AdaptiveMomentumLab({
   const go = async <T,>(
     kind: Parameters<typeof runAdaptiveLab<T>>[0],
     body: object,
-    onResult: (data: T, id: string) => void,
+    onResult: (data: T, id: string, versions?: Record<string, string>) => void,
   ) => {
     if (controller.current || mode !== "live") return;
     setWork(kind);
@@ -445,7 +449,8 @@ export default function AdaptiveMomentumLab({
         },
         abort.signal,
       );
-      if (!abort.signal.aborted) onResult(result.data, id);
+      if (!abort.signal.aborted)
+        onResult(result.data, id, result.reproducibility?.data_versions);
     } catch (reason) {
       if (!abort.signal.aborted) setError((reason as Error).message);
     } finally {
@@ -825,12 +830,13 @@ export default function AdaptiveMomentumLab({
                     analysis_job_id: analysisId,
                     instrument_id: Number(instrument),
                   },
-                  (data) => {
+                  (data, _id, versions) => {
                     if (data.analysis_job_id !== analysisId)
                       throw new Error(
                         "Историческая проверка вернула данные другой оптимизации. Запустите проверку снова.",
                       );
                     setReal(data);
+                    setRealVersions(versions);
                   },
                 );
               }}
@@ -875,6 +881,9 @@ export default function AdaptiveMomentumLab({
                 {currentReal.months.at(-1)}.
               </p>
               <RealCheckParameters result={currentReal} />
+              {historyChanged(realVersions, historyVersions) && (
+                <StaleHistoryNotice />
+              )}
               <ExampleCharts result={currentReal} />
               {currentReal.temporal && (
                 <AdaptiveTemporalStability results={currentReal.temporal} />

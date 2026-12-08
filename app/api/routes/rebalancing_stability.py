@@ -14,6 +14,7 @@ from app.analytics.models import AnalyticsError
 from app.analytics.rebalancing_stability import candidate_sets, scenario_preview
 from app.analytics.references import real_returns
 from app.api.routes.frontier import DatabaseSession
+from app.db.history import current_history, history_revision, history_usage, track_series
 from app.db.models import Instrument, MonthlyReturn, ReturnSeries
 from app.schemas.frontier import JobRead
 
@@ -99,6 +100,8 @@ def _historical_source(session, body, weights):
     ):
         series_by_asset.setdefault(series.instrument_id, []).append(series)
     series = {i: supply[0] for i, supply in series_by_asset.items() if len(supply) == 1}
+    for definition in series.values():
+        track_series(definition)
     if set(weights) - series.keys():
         raise AnalyticsError("Исходному инструменту требуется один валидированный месячный ряд.")
     rows = {s.id: [] for s in series.values()}
@@ -162,6 +165,7 @@ def _source(session, body, *, historical, preview=False):
         values=np.zeros((len(months), 1)),
         assets=["reference"],
         inflation_factors=None,
+        warnings=[],
     )
     shell = attach_references(
         session,
@@ -169,7 +173,12 @@ def _source(session, body, *, historical, preview=False):
         return_basis=body.return_basis,
         risk_free_source="fixed_annual" if preview else body.risk_free_source,
         risk_free_rate=body.risk_free_rate,
+        align_local_tail=True,
     )
+    months = shell.returns.index
+    if len(months) < 2:
+        raise AnalyticsError("Для исследования нужны два месяца общей истории с BIL/инфляцией.")
+    values = values[: len(months)]
     factors = shell.inflation_factors
     if factors is not None:
         present = np.isfinite(values)
@@ -189,19 +198,23 @@ def _source(session, body, *, historical, preview=False):
     }
 
 
-def _submit(request, panel, kind, body):
+def _submit(request, panel, kind, body, session):
     settings = body.model_dump(mode="json")
     options = {
         "_directory": request.app.state.bootstrap_samples_dir / "rebalancing-stability",
         "_api_request": settings,
-        "_history_revision": getattr(request.state, "history_revision", None),
     }
+    versions, _ = current_history(session)
+    options["_history_revision"] = history_revision(versions)
     if kind == "stability-analysis":
         sample_id = settings.pop("sample_id")
         if not (options["_directory"] / f"{sample_id}.npz").is_file():
             raise HTTPException(404, "Сохранённая выборка недоступна. Создайте её заново.")
         options["sample_id"] = sample_id
+        options["_current_history_versions"] = versions
         options["_api_request"] = {**settings, "sample_id": sample_id}
+    else:
+        options["_sample_history_versions"] = dict(history_usage.get() or {})
     try:
         return request.app.state.analytics_jobs.submit(
             panel, kind, {**options, "settings": settings}
@@ -232,9 +245,9 @@ def samples(
         source = _source(session, body, historical=body.experiment == "historical")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return _submit(request, source, "stability-samples", body)
+    return _submit(request, source, "stability-samples", body, session)
 
 
 @router.post("/stability-analysis", status_code=202, response_model=JobRead)
-def analysis(body: StabilityAnalysis, request: Request):
-    return _submit(request, None, "stability-analysis", body)
+def analysis(body: StabilityAnalysis, request: Request, session: DatabaseSession):
+    return _submit(request, None, "stability-analysis", body, session)

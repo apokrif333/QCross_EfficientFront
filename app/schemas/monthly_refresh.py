@@ -25,6 +25,7 @@ class MonthlyRefreshStatus(BaseModel):
     ] = "idle"
     target_month: str | None = None
     latest_month: str | None = None
+    latest_published_inflation_month: str | None = None
     missing_instruments: int = 0
     total_pairs: int = 0
     processed_pairs: int = 0
@@ -37,3 +38,9 @@ class MonthlyRefreshStatus(BaseModel):
     last_successful_extension_check: datetime | None = None
     next_retry_at: datetime | None = None
     history_revision: str | None = None
+    data_versions: dict[str, str] = Field(default_factory=dict)
+
+
+class RefreshPriority(BaseModel):
+    portfolio_ids: list[int] = Field(default_factory=list, max_length=30)
+    visible_ids: list[int] = Field(default_factory=list, max_length=300)

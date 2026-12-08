@@ -23,7 +23,6 @@ import { requestSchemaFor } from "../lib/validation";
 import type {
   BootstrapResult,
   CVResult,
-  EfficiencyDistribution,
   RollingEfficiencyResult,
   Calculation,
   ResampledResult,
@@ -168,78 +167,9 @@ it("renders rolling distances in percentage points and leaves gaps at failed win
   ).toBeTruthy();
 });
 
-it("exposes the actual failure reason for a validation fold", () => {
+it("omits the retired CV diagnostic and fold table even in saved results", () => {
   const r = saved("cross-validation", "cross-validation.json")
     .result as CVResult;
-  r.folds[0].efficiency_robustness = {
-    ...distance,
-    status: "failed",
-    user_expected_return: null,
-    user_volatility: null,
-    return_shortfall: null,
-    excess_volatility: null,
-    diagnostics: {
-      reason:
-        "Analytical nonlinear shrinkage input is singular or nearly singular.",
-    },
-  };
-  r.folds[0].paired_comparison = {
-    status: "failed",
-    diagnostics: {
-      reason:
-        "Analytical nonlinear shrinkage input is singular or nearly singular.",
-    },
-  };
-  r.efficiency_robustness = {
-    user_weights: { [r.assets[0]]: 1 },
-    valid_count: 3,
-    failed_count: 1,
-    return_shortfall: stats,
-    excess_volatility: stats,
-  };
-  render(<CVView result={r} instruments={instruments} />);
-  expect(screen.getByTitle(/Матрица ковариации вырождена/)).toHaveTextContent(
-    "failed",
-  );
-});
-
-it("shows CV summaries above the existing table and adds one user-portfolio column", () => {
-  const r = saved("cross-validation", "cross-validation.json")
-    .result as CVResult;
-  r.folds = r.folds.map((fold) => ({
-    ...fold,
-    efficiency_robustness: distance,
-    training_metrics: fold.training_metrics && {
-      ...fold.training_metrics,
-      historical_cagr: 0.11,
-      historical_max_drawdown: 0.13,
-      historical_volatility:
-        0.1 *
-        Math.sqrt(
-          (fold.training.observations - 1) / fold.training.observations,
-        ),
-    },
-    validation_metrics: fold.validation_metrics && {
-      ...fold.validation_metrics,
-      historical_cagr: 0.1084,
-      historical_max_drawdown: 0.21,
-      realized_annual_arithmetic_return: 0.1144,
-      realized_annual_volatility: 0.1509,
-      trading_costs: {
-        annualized_commissions: 0.002,
-        annualized_capital_gains_tax: 0.001,
-        annualized_total_costs: 0.003,
-      },
-    },
-    paired_comparison: {
-      status: "optimal",
-      user: {
-        annualized_cagr: 0.1774,
-        annualized_volatility: 0.1493,
-        maximum_drawdown: 0.18,
-      },
-    },
-  }));
   r.efficiency_robustness = {
     user_weights: { [r.assets[0]]: 1 },
     valid_count: 4,
@@ -247,82 +177,20 @@ it("shows CV summaries above the existing table and adds one user-portfolio colu
     return_shortfall: stats,
     excess_volatility: stats,
   };
-  render(<CVView result={r} instruments={instruments} />);
-  fireEvent.click(
-    screen.getByText(
-      "Ретроспективные расстояния до границы (дополнительная диагностика)",
-    ),
-  );
-  const column = screen.getByRole("columnheader", {
-    name: "Your Port on Valid CAGR / vol / DD",
-  });
-  expect(column).toBeVisible();
-  const summary = screen.getByText(
-    "Упущенная годовая доходность (указанного портфеля), п.п.",
-  );
-  expect(summary).toBeVisible();
-  expect(
-    screen.getByText(
-      "Избыточная годовая волатильность (указанного портфеля), п.п.",
-    ),
-  ).toBeVisible();
-  expect(
-    summary.compareDocumentPosition(column) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(screen.getAllByText(/mean 2.00 п.п.; median 2.00/)).toHaveLength(2);
-  expect(
-    screen.queryByRole("heading", {
-      name: /Cross-validation · ex-post границы/,
-    }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("columnheader", { name: "Окно / фолд" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("columnheader", { name: "Статус" }),
-  ).not.toBeInTheDocument();
-  expect(screen.getAllByText("17.74% / 14.93% / 18.00%")).toHaveLength(4);
-  expect(screen.getAllByText("10.84% / 15.09% / 21.00%")).toHaveLength(4);
-  expect(screen.getAllByText("11.00% / 10.00% / 13.00%")).toHaveLength(4);
-  expect(
-    screen.queryByRole("columnheader", {
-      name: /Historical Validation Sharpe|Validation Net/,
-    }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByText("Результаты сравнений и веса на Train"),
-  ).not.toBeInTheDocument();
-  const headings = screen
-    .getAllByRole("heading")
-    .map((heading) => heading.textContent);
-  const stability = headings.indexOf("Устойчивость весов");
-  const comparison = headings.indexOf("Сравнение на полной выборке");
-  expect(stability).toBeGreaterThanOrEqual(0);
-  expect(stability).toBeLessThan(comparison);
-});
-
-it("hides user-portfolio CV information when no allocation is specified", () => {
-  const r = saved("cross-validation", "cross-validation.json")
-    .result as CVResult;
-  r.efficiency_robustness = null;
   r.folds[0].efficiency_robustness = distance;
   render(<CVView result={r} instruments={instruments} />);
   expect(
-    screen.queryByText(
-      "Упущенная годовая доходность (указанного портфеля), п.п.",
-    ),
+    screen.queryByText(/Ретроспективные расстояния до границы/),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByText(
-      "Избыточная годовая волатильность (указанного портфеля), п.п.",
-    ),
+    screen.queryByRole("columnheader", { name: "Train CAGR / vol / DD" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("columnheader", {
-      name: "Your Port on Valid CAGR / vol / DD",
-    }),
-  ).not.toBeInTheDocument();
-  expect(screen.getByRole("columnheader", { name: "Fold" })).toBeVisible();
+    screen.getByRole("heading", { name: "Устойчивость весов" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("heading", { name: "Сравнение на полной выборке" }),
+  ).toBeVisible();
 });
 
 it("uses source tickers for rolling weights when the catalog is unavailable", () => {

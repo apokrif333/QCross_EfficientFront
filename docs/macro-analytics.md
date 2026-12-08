@@ -64,12 +64,15 @@ request error to refresh validated nominal BIL history.
 Statuses are `historical_reconstruction` before 1913, `published`, and
 `assumed_zero_unpublished`. Genuine published zeros retain `published` status.
 Publication is never inferred from a small numerical value. The maintained
-`UNPUBLISHED` map in `inflation.py` documents 2025-10 and 2026-10 from the
-investigated snapshots. Unknown internal gaps cause an error, never silent filling.
-When publication is confirmed, remove the maintained exception or pass an explicit
-`--published-month 2026-10` on refresh. This recomputes the rate from the capital
-arrays, replaces the provisional observation, and changes the version fingerprint.
-Normal refresh continues to honor unresolved exceptions until this confirmation.
+`UNPUBLISHED` map in `inflation.py` records gaps for archived snapshots. The
+background refresh uses the source's explicit US inflation publication date and
+reuses the BIL download to fill new and older months. It retries after the
+configured cooldown when the nominal month is present and its inflation is still
+provisional. Publication replaces a provisional observation and changes the
+version fingerprint. Changes to previously published values still use the review
+workflow. The documented October 2025 internal exception remains provisional
+unless explicitly resolved with `--published-month`. Unknown internal gaps
+cause an error.
 
 API metadata lists assumed-zero dates and their count. No prominent UI warning is
 shown. The small inflation information icon explains the source and zero policy.

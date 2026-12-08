@@ -218,6 +218,16 @@ diagnostics: {solver_status, solver, iterations, timing, constraint_violation, .
 | Bootstrap | Methodology and sample fingerprints, fold geometry and replay diagnostics, per-objective joined Validation distributions, fold weights and success counts |
 | Resampled frontier | Shared gamma values, averaged portfolios on original estimates, optional user portfolio on the original sample and its average return/volatility across successful samples, sample counts/failures, iteration solver/covariance diagnostics, conditional-bootstrap disclosure |
 
+CV returns `cross_fold_consensus` keyed by the selected objective. The entry includes the fixed
+allocation, reference weights, solver status, fold objectives and constraints,
+and a fold-regret distribution. With user weights and paired comparisons
+enabled, `validation_competitors[objective]` contains both `train` and
+`consensus` Net comparisons for that objective. `paired_comparison` is the
+same Train-to-Validation comparison. Train records include the training period
+and optimized weights for their fold. Consensus results carry
+`evaluation: "retrospective_validation_optimization"` because the reported
+Validation folds are used for fitting.
+
 ## Execution bounds
 
 Each FastAPI application owns a process-local runner. Default: two concurrent

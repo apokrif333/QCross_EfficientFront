@@ -33,6 +33,7 @@ import PortfolioTable from "./PortfolioTable";
 import { useTableSort } from "./useTableSort";
 import PortfolioPathCharts from "./PortfolioPathCharts";
 import PairedComparisonView from "./PairedComparisonView";
+import { CVConsensusResults } from "./CrossFoldConsensus";
 import PairedDifferenceHistogram from "./PairedDifferenceHistogram";
 import BootstrapTrendSensitivity from "./BootstrapTrendSensitivity";
 import DownsideSensitivity from "./DownsideSensitivity";
@@ -114,36 +115,6 @@ const EFFICIENCY_LABELS = {
   rolling:
     "\u0421\u043a\u043e\u043b\u044c\u0437\u044f\u0449\u0438\u0435 10-\u043b\u0435\u0442\u043d\u0438\u0435 \u043e\u043a\u043d\u0430",
 };
-function ResultStatus({
-  status,
-  diagnostics,
-}: {
-  status: string;
-  diagnostics?: Record<string, unknown>;
-}) {
-  if (status === "optimal") return <>{status}</>;
-  const details = diagnostics ?? {};
-  const detail = [
-    details.reason,
-    details.return_error,
-    details.risk_error,
-    details.solver_status,
-    details.return_solver,
-    details.risk_solver,
-  ]
-    .filter(
-      (item): item is string => typeof item === "string" && item.length > 0,
-    )
-    .join("; ");
-  const explanation = /singular or nearly singular/i.test(detail)
-    ? `Матрица ковариации вырождена или близка к вырожденной: доходности активов линейно зависимы, например когда один из активов почти не менялся. Попробуйте Sample Covariance или Ledoit-Wolf. (${detail})`
-    : detail || "Причина ошибки не была передана в диагностике этого расчёта.";
-  return (
-    <span className="failure-status" tabIndex={0} title={explanation}>
-      {status}
-    </span>
-  );
-}
 function formatEfficiencySummary(
   v: EfficiencyDistribution["return_shortfall"],
 ) {
@@ -866,13 +837,6 @@ export function CVView({
   result: CVResult;
   instruments: Instrument[];
 }) {
-  const userEfficiency =
-    r.efficiency_robustness &&
-    Object.values(r.efficiency_robustness.user_weights ?? {}).some(
-      (weight) => weight > 0,
-    )
-      ? r.efficiency_robustness
-      : null;
   const data = useMemo(
     () =>
       r.assets.map(
@@ -960,163 +924,21 @@ export function CVView({
         instruments={instruments}
       />
       <p className="hint">
-        Статистики Ensemble рассчитаны по исходной полной выборке; независимая
-        проверка показана отдельно в строках фолдов.
+        Статистики Ensemble рассчитаны по исходной полной выборке.
       </p>
-      <PairedComparisonView
-        value={r.paired_comparison}
-        instruments={instruments}
-      />
+      <CVConsensusResults result={r} instruments={instruments} />
       {r.combined_comparison && (
         <CombinedControlsResults comparison={r.combined_comparison} />
       )}
-      {r.paired_comparison &&
+      {!r.validation_competitors &&
+        r.paired_comparison &&
         r.objective &&
         r.objective !== "max_return_at_user_risk" && (
           <p className="hint">
-            В таблице фолдов показан портфель выбранной цели. Разницы на
-            Validation рассчитаны для цели «Мой портфель».
+            Сохранённые разницы на Validation рассчитаны для цели «Мой
+            портфель».
           </p>
         )}
-      {userEfficiency && (
-        <details>
-          <summary>
-            Ретроспективные расстояния до границы (дополнительная диагностика)
-          </summary>
-          <div className="metrics efficiency-metrics cv-efficiency-summary">
-            <span>
-              Упущенная годовая доходность (указанного портфеля), п.п.
-              <b className="efficiency-summary">
-                {formatEfficiencySummary(userEfficiency.return_shortfall)}
-              </b>
-            </span>
-            <span>
-              Избыточная годовая волатильность (указанного портфеля), п.п.
-              <b className="efficiency-summary">
-                {formatEfficiencySummary(userEfficiency.excess_volatility)}
-              </b>
-            </span>
-          </div>
-        </details>
-      )}
-      {userEfficiency &&
-        !r.paired_comparison &&
-        !r.folds.some((f) => f.paired_comparison?.user) && (
-          <p className="hint">
-            Для CAGR, волатильности и просадки вашего портфеля повторите расчёт
-            CV.
-          </p>
-        )}
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Fold</th>
-              <th>Обучение</th>
-              <th>Проверка</th>
-              <th>Веса</th>
-              <th>Train CAGR / vol / DD</th>
-              <th>Validation CAGR / vol / DD</th>
-              {(userEfficiency || r.paired_comparison) && (
-                <th>
-                  {r.paired_comparison?.user_portfolio_mode === "controlled"
-                    ? "Controlled Port on Valid CAGR / vol / DD"
-                    : "Your Port on Valid CAGR / vol / DD"}
-                </th>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {r.folds.map((f) => {
-              const paired =
-                f.paired_comparison ??
-                r.paired_comparison?.results.find((p) => p.fold === f.fold);
-              return (
-                <tr key={f.fold}>
-                  <td>
-                    {f.fold}
-                    <small>
-                      <ResultStatus
-                        status={f.status}
-                        diagnostics={f.diagnostics}
-                      />
-                    </small>
-                  </td>
-                  <td>
-                    {f.training.observations} мес.
-                    <small>
-                      {f.training_direction === "train_before_validation"
-                        ? "До проверки"
-                        : "После проверки"}
-                    </small>
-                    <small>
-                      {f.training.segments
-                        ?.map((s) => `${s.start}—${s.end}`)
-                        .join("; ")}
-                    </small>
-                  </td>
-                  <td>
-                    {f.validation.start}—{f.validation.end}
-                    <small>{f.validation.observations} мес.</small>
-                  </td>
-                  <td>
-                    {visibleWeights(f.weights).map(([a, w]) => (
-                      <small key={a}>
-                        {ticker(a, instruments)} {percent(w)}
-                      </small>
-                    ))}
-                  </td>
-                  <td>
-                    {percent(f.training_metrics?.historical_cagr)} /{" "}
-                    {percent(
-                      f.training_metrics?.historical_volatility != null &&
-                        f.training.observations > 1
-                        ? f.training_metrics.historical_volatility *
-                            (r.simulation_settings
-                              ? 1
-                              : Math.sqrt(
-                                  f.training.observations /
-                                    (f.training.observations - 1),
-                                ))
-                        : null,
-                    )}{" "}
-                    / {percent(f.training_metrics?.historical_max_drawdown)}
-                  </td>
-                  <td>
-                    {percent(f.validation_metrics?.historical_cagr)} /{" "}
-                    {percent(f.validation_metrics?.realized_annual_volatility)}{" "}
-                    / {percent(f.validation_metrics?.historical_max_drawdown)}
-                    {f.validation_metrics?.tax_insolvent && (
-                      <small>
-                        Непогашенный налог: $
-                        {number(
-                          f.validation_metrics.trading_costs
-                            ?.unpaid_capital_gains_tax,
-                          4,
-                        )}
-                      </small>
-                    )}
-                  </td>
-                  {(userEfficiency || r.paired_comparison) && (
-                    <td>
-                      {paired?.user ? (
-                        `${percent(paired.user.annualized_cagr)} / ${percent(paired.user.annualized_volatility)} / ${percent(paired.user.maximum_drawdown)}`
-                      ) : paired?.status && paired.status !== "optimal" ? (
-                        <ResultStatus
-                          status={paired.status}
-                          diagnostics={paired.diagnostics}
-                        />
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
     </>
   );
 }

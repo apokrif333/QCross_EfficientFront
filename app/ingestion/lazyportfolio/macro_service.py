@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.base import utcnow
 from app.db.models import Instrument, MonthlyReturn, ReturnSeries
@@ -13,6 +13,24 @@ from app.db.models.reference import ReferenceObservation, ReferenceRevision, Ref
 
 BIL = "BIL_RISK_FREE_USD_MONTHLY"
 INFLATION = "US_INFLATION_LAZYPORTFOLIO_MONTHLY"
+BIL_TICKER = "BIL"
+BIL_CURRENCY = "USD"
+
+
+def inflation_status(session):
+    latest = (
+        select(func.max(ReferenceObservation.month))
+        .where(
+            ReferenceObservation.series_id == ReferenceSeries.id,
+            ReferenceObservation.status == "published",
+        )
+        .correlate(ReferenceSeries)
+        .scalar_subquery()
+    )
+    row = session.execute(
+        select(ReferenceSeries.data_version, latest).where(ReferenceSeries.series_code == INFLATION)
+    ).one_or_none()
+    return tuple(row) if row else (None, None)
 
 
 def bil_series(session):
@@ -22,8 +40,8 @@ def bil_series(session):
             .join(Instrument)
             .where(
                 Instrument.source == "lazyportfolioetf",
-                Instrument.ticker == "BIL",
-                ReturnSeries.currency == "USD",
+                Instrument.ticker == BIL_TICKER,
+                ReturnSeries.currency == BIL_CURRENCY,
                 ReturnSeries.validation_status == "validated",
                 ReturnSeries.frequency == "monthly",
                 ReturnSeries.return_type == "nominal_total_return",

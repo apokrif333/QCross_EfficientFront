@@ -3,11 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.analytics import data_loader
 from app.analytics.bootstrap_samples import history_sha256
 from app.analytics.data_loader import load_returns
 from app.db.models import MonthlyReturn
@@ -17,6 +19,7 @@ from app.ingestion.lazyportfolio.monthly_refresh import MonthlyRefresh, RefreshS
 from app.ingestion.lazyportfolio.return_pairs import ReturnPairService
 from app.ingestion.lazyportfolio.returns_parser import shift_month
 from app.main import create_app
+from app.schemas.monthly_refresh import RefreshPriority
 from tests.ingestion.lazyportfolio.test_returns import instrument, synthetic
 
 VALUE = Decimal("0.01")
@@ -99,6 +102,33 @@ def test_all_current_on_fifth(refresh):
     assert status.latest_month == "2023-12"
     assert status.missing == []
     assert status.last_successful_check == refresh.now()
+
+
+def test_priority_queue_reorders_while_running(refresh, monkeypatch):
+    left, _ = seed(refresh, "CORE_LEFT", 12)
+    other, _ = seed(refresh, "OTHER", 11)
+    active, _ = seed(refresh, "CORE_RECENT", 11)
+    shown, _ = seed(refresh, "SHOWN", 11)
+    bil, _ = seed(refresh, "BIL", 12)
+    seed(refresh, "UNLISTED", 11)
+    refresh.set_priorities(
+        RefreshPriority(portfolio_ids=[active.id, left.id], visible_ids=[shown.id])
+    )
+    calls = []
+
+    def fetch(_service, asset, series, _urls):
+        calls.append(asset.source_symbol)
+        if asset.id == shown.id:
+            refresh.set_priorities(RefreshPriority(portfolio_ids=[other.id]))
+        return history(asset.source_symbol, series.currency, 12)
+
+    def macro(service, asset, series, urls):
+        return fetch(service, asset, series, urls), None
+
+    monkeypatch.setattr(ReturnPairService, "extract_existing", fetch)
+    monkeypatch.setattr(ReturnPairService, "extract_bil_with_inflation", macro)
+    assert refresh._run().processed_pairs == 6
+    assert calls == ["CORE_RECENT", "CORE_LEFT", "SHOWN", "OTHER", bil.ticker, "UNLISTED"]
 
 
 def test_one_request_checks_both_boundaries_and_changes_history_key(refresh, monkeypatch):
@@ -315,9 +345,7 @@ def test_interrupted_update_does_not_keep_clients_waiting(refresh, monkeypatch):
 
 
 @pytest.mark.parametrize("upstream_error", [False, True])
-def test_startup_download_leaves_site_available_and_analysis_waits(
-    refresh, monkeypatch, upstream_error
-):
+def test_startup_download_does_not_hold_analytics(refresh, monkeypatch, upstream_error):
     asset, series_id = seed(refresh, "ABC", 11)
     started = Event()
     release = Event()
@@ -334,22 +362,21 @@ def test_startup_download_leaves_site_available_and_analysis_waits(
     application = create_app(refresh.settings, engine=refresh.engine)
     application.state.monthly_refresh = refresh
     with TestClient(application) as client, ThreadPoolExecutor() as requests:
+        body = {"instrument_id": asset.id, "start_month": "2023-01", "end_month": "2023-12"}
+        route = "/api/v1/analytics/frontier-benchmark"
         try:
             assert started.wait(10)
             assert client.get("/api/v1/analytics/catalog").status_code == 200
             response = client.post("/api/v1/returns-refresh")
             assert response.status_code == 202 and response.json()["state"] == "updating"
             assert "left_checked_at" not in response.json()
-            analysis = requests.submit(
-                client.post,
-                "/api/v1/analytics/frontier-benchmark",
-                json={"instrument_id": asset.id, "start_month": "2023-01", "end_month": "2023-12"},
-            )
-            with pytest.raises(TimeoutError):
-                analysis.result(timeout=0.2)
+            response = requests.submit(client.post, route, json=body).result(timeout=3)
+            assert response.status_code == 200
+            assert response.json()["months"][-1] == "2023-11"
         finally:
             release.set()
-        response = analysis.result(timeout=10)
+        await_refresh(client)
+        response = client.post(route, json=body)
         assert response.status_code == 200
         if upstream_error:
             assert response.json()["months"][-1] == "2023-11"
@@ -358,3 +385,53 @@ def test_startup_download_leaves_site_available_and_analysis_waits(
         else:
             assert response.json()["months"][-1] == "2023-12"
             assert response.json()["net"][-1] == pytest.approx(0.07)
+
+
+def await_refresh(client):
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        status = client.get("/api/v1/returns-refresh").json()
+        if status["state"] not in {"checking", "updating"}:
+            return status
+        sleep(0.02)
+    pytest.fail("The refresh did not finish")
+
+
+def test_analysis_reads_consistent_snapshot_across_refresh_commit(refresh, monkeypatch):
+    a, _ = seed(refresh, "ABC", 11)
+    b, _ = seed(refresh, "DEF", 11)
+    with refresh.engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+    allow_refresh, first_asset_read, allow_second_read = Event(), Event(), Event()
+    load_series = data_loader.load_validated_series
+
+    def fetch(_service, asset, series, _urls):
+        assert allow_refresh.wait(5)
+        return history(asset.source_symbol, series.currency, 12)
+
+    def delayed(session, instrument_id):
+        series = load_series(session, instrument_id)
+        if instrument_id == a.id:
+            first_asset_read.set()
+            assert allow_second_read.wait(5)
+        return series
+
+    monkeypatch.setattr(ReturnPairService, "extract_existing", fetch)
+    monkeypatch.setattr(data_loader, "load_validated_series", delayed)
+    application = create_app(refresh.settings, engine=refresh.engine)
+    application.state.monthly_refresh = refresh
+    body = {"instrument_ids": [a.id, b.id], "risk_free_source": "fixed_annual"}
+    route = "/api/v1/analytics/data-preview"
+    with TestClient(application) as client, ThreadPoolExecutor() as requests:
+        analysis = requests.submit(client.post, route, json=body)
+        try:
+            assert first_asset_read.wait(5)
+            allow_refresh.set()
+            assert await_refresh(client)["state"] == "current"
+        finally:
+            allow_refresh.set()
+            allow_second_read.set()
+        old, new = analysis.result(timeout=5), client.post(route, json=body)
+        assert old.status_code == new.status_code == 200
+        assert [item["observation_count"] for item in old.json()["source_metadata"]] == [131, 131]
+        assert [item["observation_count"] for item in new.json()["source_metadata"]] == [132, 132]

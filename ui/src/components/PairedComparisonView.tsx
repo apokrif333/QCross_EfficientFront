@@ -1,7 +1,7 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { Data } from "plotly.js";
 import type { Instrument, PortfolioComparison, RiskReturn } from "../types";
-import { percent, number, ticker } from "../lib/display";
+import { percent, number, ticker, visibleWeights } from "../lib/display";
 import Plot from "./Plot";
 import BootstrapValidationTable from "./BootstrapValidationTable";
 
@@ -36,10 +36,18 @@ export default function PairedComparisonView({
   value,
   instruments,
   bootstrap = false,
+  cvMethod,
+  cvUserRisk = true,
+  controls,
+  children,
 }: {
   value?: PortfolioComparison | null;
   instruments: Instrument[];
   bootstrap?: boolean;
+  cvMethod?: "train" | "consensus";
+  cvUserRisk?: boolean;
+  controls?: ReactNode;
+  children?: ReactNode;
 }) {
   const data = useMemo(() => {
     if (!value?.clouds?.length) return [];
@@ -122,6 +130,10 @@ export default function PairedComparisonView({
   const joined =
     !passive &&
     value.analysis_version === "bidirectional_block_cv_stationary_bootstrap_v1";
+  const consensusWeights =
+    cvMethod === "consensus" && !passive
+      ? value.results.find((row) => row.optimized && row.weights)?.weights
+      : null;
   const frequencies = { ...value.win_frequencies };
   delete frequencies.lower_annualized_total_costs;
   // Older snapshots store row-level deltas but may lack these summaries.
@@ -164,7 +176,7 @@ export default function PairedComparisonView({
       "delta_calmar",
       "delta_terminal_wealth",
     ].includes(key)
-      ? number(v)
+      ? number(v, bootstrap || joined || passive ? 3 : 2)
       : percent(v);
   return (
     <section className="subsection">
@@ -173,6 +185,7 @@ export default function PairedComparisonView({
           ? "Ваш активный и пассивный портфели — Stationary Bootstrap"
           : "Ваш портфель и оптимизатор — проверка на Validation"}
       </h3>
+      {controls}
       {value.user_weights && (
         <p className="hint">
           {passive
@@ -186,6 +199,17 @@ export default function PairedComparisonView({
             .join(" · ")}
         </p>
       )}
+      {consensusWeights && (
+        <p className="hint">
+          Целевые веса Consensus в симуляции{" "}
+          {visibleWeights(consensusWeights)
+            .map(
+              ([asset, weight]) =>
+                `${ticker(asset, instruments)} ${percent(weight)}`,
+            )
+            .join(" · ")}
+        </p>
+      )}
       <p className="hint">
         {passive ? (
           <>
@@ -194,9 +218,16 @@ export default function PairedComparisonView({
             исходные целевые веса. Δ = пассивный − активный, после комиссий. Для
             волатильности и просадки уменьшение — улучшение.
           </>
+        ) : cvMethod === "consensus" ? (
+          <>
+            Ретроспективная оптимизация на этих же Validation-фолдах. На каждом
+            фолде оптимизатор использует одни и те же целевые веса с выбранной
+            ребалансировкой. Δ = оптимизатор − ваш портфель. Для волатильности и
+            просадки уменьшение означает улучшение.
+          </>
         ) : (
           <>
-            {value.user_portfolio_mode === "controlled" && (
+            {cvUserRisk && value.user_portfolio_mode === "controlled" && (
               <>
                 Сравнение с портфелем под управлением. Лимит риска оптимизатора
                 — фактическая годовая волатильность управляемой траектории на
@@ -206,10 +237,12 @@ export default function PairedComparisonView({
             )}
             {joined &&
               "Каждая пара использует одну объединённую Validation. Веса оптимизатора меняются на границах Fold. "}
-            Веса оптимизатора выбраны только на Train при риске вашего портфеля
-            на Train. Δ = оптимизатор − ваш портфель. Для волатильности и
-            просадки уменьшение — улучшение. Реализованный риск на Validation
-            может отличаться.
+            {cvUserRisk
+              ? "Веса оптимизатора выбраны только на Train при риске вашего портфеля на Train. "
+              : "Веса оптимизатора определены отдельно на каждом Train по выбранной цели. "}
+            Δ = оптимизатор − ваш портфель. Для волатильности и просадки
+            уменьшение — улучшение. Реализованный риск на Validation может
+            отличаться.
           </>
         )}
       </p>
@@ -234,6 +267,12 @@ export default function PairedComparisonView({
           </span>
         ))}
       </div>
+      {cvMethod && (
+        <p className="hint">
+          Частоты считаются по значениям до округления. Даже малая разница
+          учитывается как преимущество на фолде.
+        </p>
+      )}
       <div className="table-scroll">
         <table>
           <thead>
@@ -278,6 +317,7 @@ export default function PairedComparisonView({
           </tbody>
         </table>
       </div>
+      {children}
       {!passive &&
         value.generated_datasets != null &&
         value.results.length > 0 && (

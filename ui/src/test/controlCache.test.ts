@@ -68,7 +68,6 @@ it("sends the optional cache only with a Resampled Frontier request", async () =
   };
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ state: "current" }))
     .mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -94,9 +93,9 @@ it("sends the optional cache only with a Resampled Frontier request", async () =
     cache,
   );
   expect(
-    JSON.parse(fetch.mock.calls[1][1].body).bootstrap_control_cache,
+    JSON.parse(fetch.mock.calls[0][1].body).bootstrap_control_cache,
   ).toEqual(cache);
-  expect(JSON.parse(fetch.mock.calls[1][1].body).capital_gains_tax_rate).toBe(
+  expect(JSON.parse(fetch.mock.calls[0][1].body).capital_gains_tax_rate).toBe(
     0.1,
   );
 });

@@ -79,6 +79,7 @@ export interface SeriesIdentity {
   observation_count: number;
 }
 export interface Provenance {
+  data_versions?: Record<string, string>;
   tax_methodology?: string;
   engine: Engine;
   returns_matrix_sha256: string;
@@ -230,6 +231,36 @@ export interface Fold {
   diagnostics: Record<string, unknown>;
   paired_comparison?: PairedComparison["results"][number] | null;
 }
+export interface ConsensusPortfolio {
+  evaluation: "retrospective_validation_optimization";
+  status: string;
+  diagnostics: Record<string, unknown>;
+  weights: Record<string, number> | null;
+  weights_comparison: Record<
+    "user" | "full_history" | "averaged_train",
+    Record<string, number> | null
+  >;
+  regret: Record<
+    "mean" | "median" | "p5" | "p95" | "minimum" | "maximum",
+    number
+  > | null;
+  folds: {
+    fold: number;
+    validation: Period;
+    individual_status: string;
+    individual_value: number | null;
+    consensus_value: number | null;
+    regret: number | null;
+    constraint_satisfied: boolean | null;
+    minimum_return?: number | null;
+    consensus_modeled_return?: number | null;
+    volatility_limit?: number | null;
+    consensus_modeled_volatility?: number | null;
+    risk_budget_source?: string | null;
+    reason?: string | null;
+  }[];
+}
+
 export interface CVResult extends BaseResult {
   objective?: ApiRequest["objective"];
   combined_comparison?: CombinedComparison | null;
@@ -253,6 +284,15 @@ export interface CVResult extends BaseResult {
   } | null;
   efficiency_robustness?: EfficiencyDistribution | null;
   folds: (Fold & { efficiency_robustness?: EfficiencyDistance })[];
+  cross_fold_consensus?: Partial<
+    Record<ApiRequest["objective"], ConsensusPortfolio>
+  > | null;
+  validation_competitors?: Partial<
+    Record<
+      ApiRequest["objective"],
+      Record<"train" | "consensus", PairedComparison>
+    >
+  > | null;
 }
 export interface EfficiencyDistance {
   status: string;
@@ -794,6 +834,7 @@ export interface PairedComparison {
     wealth_log_f32?: { user?: string; optimized?: string };
     fold?: number;
     training_direction?: string;
+    training?: Period;
     validation?: Period;
     user?: Record<string, number | null>;
     optimized?: Record<string, number | null> | null;

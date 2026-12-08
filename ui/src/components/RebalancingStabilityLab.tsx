@@ -7,6 +7,7 @@ import type {
   StabilitySample,
 } from "../lib/rebalancingStability";
 import type { ApiRequest, Instrument, Job } from "../types";
+import { historyChanged, StaleHistoryNotice } from "./MonthlyHistoryStatus";
 import RebalancingStabilityResults, {
   StabilityDiagnostics,
 } from "./RebalancingStabilityResults";
@@ -20,12 +21,14 @@ function StabilityExperiment({
   locked,
   historyMonths,
   historyRevision,
+  historyVersions,
 }: {
   kind: Experiment;
   request: ApiRequest;
   locked: boolean;
   historyMonths: number | null;
   historyRevision?: string | null;
+  historyVersions?: Record<string, string>;
 }) {
   const historical = kind === "historical";
   const [minimumYears, setMinimumYears] = useState(20);
@@ -99,11 +102,14 @@ function StabilityExperiment({
       };
   const generationKey = JSON.stringify(generation);
   const matchingPack = pack?.key === generationKey ? pack.data : undefined;
+  const sample = matchingPack;
   const stalePack =
-    historyRevision &&
-    matchingPack &&
-    matchingPack.history_revision !== historyRevision;
-  const sample = stalePack ? undefined : matchingPack;
+    !!sample &&
+    (sample.data_versions
+      ? historyChanged(sample.data_versions, historyVersions)
+      : !!historyRevision &&
+        !!sample.history_revision &&
+        sample.history_revision !== historyRevision);
   const analysisSettings = {
     sample_id: sample?.sample_id,
     transaction_fee_rate: request.transaction_fee_rate ?? 0,
@@ -371,6 +377,7 @@ function StabilityExperiment({
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              if (stalePack) return;
               void run("Анализ правил", async (signal) => {
                 const { data } = await runRebalancingStability<StabilityResult>(
                   "stability-analysis",
@@ -382,7 +389,7 @@ function StabilityExperiment({
               });
             }}
           >
-            <fieldset disabled={disabled}>
+            <fieldset disabled={disabled || stalePack}>
               <details className="settings-disclosure">
                 <summary>Сравниваемые правила</summary>
                 <div className="calibration-checks">
@@ -441,7 +448,13 @@ function StabilityExperiment({
         </p>
       )}
       {result && (
-        <RebalancingStabilityResults result={result} historical={historical} />
+        <>
+          {stalePack && <StaleHistoryNotice />}
+          <RebalancingStabilityResults
+            result={result}
+            historical={historical}
+          />
+        </>
       )}
     </>
   );
@@ -452,11 +465,13 @@ export default function RebalancingStabilityLab({
   instruments,
   locked,
   historyRevision,
+  historyVersions,
 }: {
   request: ApiRequest;
   instruments: Instrument[];
   locked: boolean;
   historyRevision?: string | null;
+  historyVersions?: Record<string, string>;
 }) {
   const [experiment, setExperiment] = useState<Experiment>("historical");
   const selected = instruments.filter(
@@ -510,6 +525,7 @@ export default function RebalancingStabilityLab({
             locked={locked}
             historyMonths={historyMonths}
             historyRevision={historyRevision}
+            historyVersions={historyVersions}
           />
         </div>
       ))}

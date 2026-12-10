@@ -82,7 +82,7 @@ export default function MonthlyHistoryStatus({
   return (
     <details className="settings-panel data-refresh">
       <summary className="settings-panel-title">
-        LazyPortfolioETF · {labels[status.state]}
+        Исторические данные · {labels[status.state]}
         {status.latest_month && ` · ${status.latest_month}`}
         {status.missing_instruments > 0 &&
           ` · требуют обновления: ${status.missing_instruments}`}

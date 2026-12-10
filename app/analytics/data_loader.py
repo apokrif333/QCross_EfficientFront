@@ -187,7 +187,28 @@ def load_returns(
                 ),
             }
         )
-        if row.is_extended_history:
+        if row.source == "msci":
+            metadata[-1]["msci"] = {
+                key: source_meta.get(key)
+                for key in (
+                    "msci_index_code",
+                    "official_name",
+                    "region",
+                    "factor",
+                    "variant",
+                    "launch_date",
+                    "optimization_currency",
+                    "has_backtested_history",
+                    "segments",
+                    "user_approved_archive",
+                )
+            }
+            if source_meta.get("has_backtested_history"):
+                warnings.append(
+                    f"{instrument.ticker} includes backtested index observations before launch "
+                    f"({source_meta['launch_date']})."
+                )
+        if row.is_extended_history and row.source != "msci":
             warnings.append(
                 f"{instrument.ticker} contains historical reconstructions; detailed proxy "
                 "transitions may be unknown."
@@ -211,6 +232,21 @@ def load_returns(
     if pd.Period(today, freq="M").ordinal - pd.Period(min(endpoints), freq="M").ordinal > 2:
         warnings.append("One or more selected series have stale publication endpoints (>2 months).")
     frame = align_returns(series, start_date=start_date, end_date=end_date)
+    for asset in metadata:
+        proxy = asset.get("msci", {}).get("user_approved_archive")
+        if (
+            proxy
+            and len(frame)
+            and (
+                frame.index[0] <= pd.Period(proxy["end"], freq="M")
+                and frame.index[-1] >= pd.Period(proxy["start"], freq="M")
+            )
+        ):
+            variant = proxy["variant"] or "unverified return variant"
+            warnings.append(
+                f"{asset['ticker']} includes a user-approved archival proxy ({variant}) "
+                f"from {proxy['start']} through {proxy['end']} ({proxy['file']})."
+            )
     if len(frame) < 180:
         warnings.append("Short common history: fewer than 180 monthly observations.")
     return ReturnPanel(frame, list(frame.columns), groups, metadata, warnings)

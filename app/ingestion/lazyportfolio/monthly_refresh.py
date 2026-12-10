@@ -24,6 +24,12 @@ from app.ingestion.lazyportfolio.macro_service import refresh as refresh_macro
 from app.ingestion.lazyportfolio.return_pairs import ReturnPairService
 from app.ingestion.lazyportfolio.returns_models import ReturnExtractionError
 from app.ingestion.lazyportfolio.service import SOURCE
+from app.ingestion.msci.catalog import SOURCE as MSCI_SOURCE
+from app.ingestion.msci.catalog import SPECS as MSCI_SPECS
+from app.ingestion.msci.catalog import aliases as msci_aliases
+from app.ingestion.msci.catalog import name_key as msci_name_key
+from app.ingestion.msci.client import MsciClient, MsciFetchError
+from app.ingestion.msci.service import MsciService
 from app.repositories.returns import ReturnRepository
 from app.schemas.monthly_refresh import (
     HistoryExtension,
@@ -45,16 +51,21 @@ class StoredPair:
     ticker: str
     currency: str
     recent_from: date | None
+    source: str = SOURCE
 
     @property
     def macro(self) -> bool:
-        return self.ticker == BIL_TICKER and self.currency == BIL_CURRENCY
+        return self.source == SOURCE and self.ticker == BIL_TICKER and self.currency == BIL_CURRENCY
+
+    @property
+    def status_symbol(self) -> str:
+        return f"MSCI-{self.ticker}" if self.source == MSCI_SOURCE else self.ticker
 
     def missing(self) -> MissingHistory | None:
         if self.recent_from is None:
             return None
         return MissingHistory(
-            ticker=self.ticker,
+            ticker=self.status_symbol,
             currency=self.currency,
             from_month=self.recent_from.strftime("%Y-%m"),
         )
@@ -255,10 +266,13 @@ class MonthlyRefresh:
                     ReturnSeries.currency,
                     ReturnSeries.start_date,
                     latest_observation,
+                    ReturnSeries.source,
                 )
                 .join(Instrument, ReturnSeries.instrument_id == Instrument.id)
                 .where(
-                    ReturnSeries.source == SOURCE,
+                    ReturnSeries.source.in_(
+                        [SOURCE, MSCI_SOURCE] if self.settings.msci_remote_enabled else [SOURCE]
+                    ),
                     ReturnSeries.frequency == "monthly",
                     ReturnSeries.return_type == "nominal_total_return",
                 )
@@ -268,13 +282,17 @@ class MonthlyRefresh:
         pairs = []
         latest = None
         month_key = target.strftime("%Y-%m")
-        for series_id, instrument_id, ticker, currency, start, last in rows:
+        for series_id, instrument_id, ticker, currency, start, last, source in rows:
             if last is not None and (latest is None or last > latest):
                 latest = last
             recent_from = None
             if not last or last.strftime("%Y-%m") != month_key:
                 recent_from = next_month(last) if last else min(start, target).replace(day=1)
-            pairs.append(StoredPair(series_id, instrument_id, ticker, currency, recent_from))
+            if source == MSCI_SOURCE and ticker not in MSCI_SPECS:
+                continue
+            pairs.append(
+                StoredPair(series_id, instrument_id, ticker, currency, recent_from, source)
+            )
         return Inventory(
             pairs,
             latest.strftime("%Y-%m") if latest else None,
@@ -326,7 +344,10 @@ class MonthlyRefresh:
             pair
             for pair in inventory.pairs
             if (recent_enabled and pair.recent_from is not None)
-            or status.left_checked_at.get(pair.series_id, unchecked) <= oldest_check
+            or (
+                pair.source == SOURCE
+                and status.left_checked_at.get(pair.series_id, unchecked) <= oldest_check
+            )
             or (pair.macro and inflation_due)
         ]
         if due and (status.next_retry_at is None or now >= status.next_retry_at):
@@ -369,17 +390,63 @@ class MonthlyRefresh:
         failed = False
         queue = {pair.series_id: pair for pair in due}
         service = ReturnPairService(self.settings, self.repository)
+        msci_service = MsciService(self.factory)
+        msci_client = None
+        urls = None
+        msci_names = msci_aliases()
+        verified_indexes = {}
+        if any(pair.source == MSCI_SOURCE for pair in due):
+            verified_indexes = msci_service.verified_indexes()
+            for code, metadata in verified_indexes.items():
+                msci_names.setdefault(msci_name_key(metadata["official_name"]), code)
         try:
-            urls = service.individual.public_page_index()
             while queue:
                 if self.stopping.is_set():
                     failed = True
                     break
                 pair = self._next_pair(queue, recent_enabled)
                 del queue[pair.series_id]
-                key = (pair.ticker, pair.currency)
+                key = (pair.status_symbol, pair.currency)
                 status.processed_pairs += 1
+                if pair.source == MSCI_SOURCE:
+                    try:
+                        if msci_client is None:
+                            msci_client = MsciClient(self.settings)
+                        downloaded = msci_client.fetch(
+                            pair.ticker,
+                            pair.recent_from - timedelta(days=1),
+                            target,
+                            msci_names,
+                            required_from=pair.recent_from,
+                            verified_index=verified_indexes.get(pair.ticker),
+                        )
+                        latest_added = msci_service.append(
+                            pair.series_id, downloaded, pair.recent_from, target
+                        )
+                        checked.add(pair.series_id)
+                        if latest_added:
+                            updated.add(pair.status_symbol)
+                            latest = latest_added.strftime("%Y-%m")
+                            status.latest_month = max(status.latest_month or latest, latest)
+                        if latest_added == target:
+                            pending.pop(key, None)
+                        else:
+                            pending[key].reason = "unpublished"
+                            if latest_added:
+                                pending[key].from_month = next_month(latest_added).strftime("%Y-%m")
+                    except (ValueError, OSError, KeyError) as exc:
+                        failed = True
+                        pending[key].reason = "error"
+                        logger.warning("Could not update %s: %s", pair.status_symbol, exc)
+                        if isinstance(exc, MsciFetchError) and exc.stop_run:
+                            for row in list(queue.values()):
+                                if row.source == MSCI_SOURCE:
+                                    del queue[row.series_id]
+                    self._record_progress(status, pending, updated, cooldown)
+                    continue
                 try:
+                    if urls is None:
+                        urls = service.individual.public_page_index()
                     with self.factory() as session:
                         series, instrument = session.execute(
                             select(ReturnSeries, Instrument)
@@ -456,12 +523,16 @@ class MonthlyRefresh:
                         pending[key].reason = "error"
                     failed = True
                     logger.warning("Paused monthly returns downloads: %s", exc)
-                    break
+                    for remaining in list(queue.values()):
+                        if remaining.source == SOURCE:
+                            del queue[remaining.series_id]
         except Exception:
             logger.exception("Monthly history download stopped")
             failed = True
         finally:
             service.adapter.close()
+            if msci_client is not None:
+                msci_client.close()
 
         inventory = self._inventory(target)
         status.latest_month, status.history_revision = inventory.latest_month, inventory.revision

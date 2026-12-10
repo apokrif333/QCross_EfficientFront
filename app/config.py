@@ -1,8 +1,13 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MSCI_LEGACY_ENDPOINT = "https://app2.msci.com/products/service/index/indexmaster/downloadLevelData"
+MSCI_GRAPH_ENDPOINT = (
+    "https://app2.msci.com/products/service/index/indexmaster/getLevelDataForGraph"
+)
 
 
 class Settings(BaseSettings):
@@ -29,6 +34,10 @@ class Settings(BaseSettings):
     returns_save_raw_snapshots: bool = False
     returns_refresh_enabled: bool = True
     returns_refresh_retry_seconds: int = Field(default=900, ge=1)
+    msci_remote_enabled: bool = False
+    msci_endpoint: str = MSCI_GRAPH_ENDPOINT
+    msci_bearer_token: SecretStr | None = None
+    msci_cache_dir: Path = Path(__file__).resolve().parents[1] / "data/cache/msci"
     analytics_workers: int = Field(default=2, ge=1, le=4)
     analytics_timeout_seconds: float = Field(default=300, gt=0, le=1800)
     analytics_max_jobs: int = Field(default=32, ge=1, le=100)

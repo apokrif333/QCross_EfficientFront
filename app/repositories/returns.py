@@ -108,7 +108,12 @@ class ReturnRepository:
         }
 
     def synchronize(
-        self, instrument_id: int, data: ValidatedReturnData, *, accept_revisions: bool = False
+        self,
+        instrument_id: int,
+        data: ValidatedReturnData,
+        *,
+        accept_revisions: bool = False,
+        refresh_observation_metadata: bool = False,
     ) -> dict[str, Any]:
         # Revalidate at the write boundary: callers cannot pass an arbitrary "PASS" boolean.
         data.require_valid()
@@ -224,6 +229,13 @@ class ReturnRepository:
                 elif (
                     old.return_value != observation.return_value
                     or old.quality_flag != observation.quality_flag
+                    or (
+                        refresh_observation_metadata
+                        and any(
+                            old.source_metadata.get(key) != value
+                            for key, value in observation.source_metadata.items()
+                        )
+                    )
                 ):
                     old.return_value = observation.return_value
                     old.quality_flag = observation.quality_flag

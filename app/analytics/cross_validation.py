@@ -197,9 +197,19 @@ def _consensus_result(
         user_weights=user,
     )
     reports, comparisons = {}, {}
+    individual_paths = {}
     for aggregation, (fit, rows, regret) in fits.items():
         report, paired = _evaluate_consensus_paths(
-            fit, rows, regret, panel, folds, fold_inputs, user, user_weights, include_paired
+            fit,
+            rows,
+            regret,
+            panel,
+            folds,
+            fold_inputs,
+            user,
+            user_weights,
+            include_paired,
+            individual_paths,
         )
         report["weights_comparison"] = {
             "user": weights_dict(user),
@@ -222,7 +232,16 @@ CONSENSUS_NET_METRICS = (
 
 
 def _evaluate_consensus_paths(
-    fit, rows, regret, panel, folds, fold_inputs, user, user_weights, include_paired
+    fit,
+    rows,
+    regret,
+    panel,
+    folds,
+    fold_inputs,
+    user,
+    user_weights,
+    include_paired,
+    individual_paths,
 ):
     report = {
         "evaluation": "retrospective_validation_optimization",
@@ -233,14 +252,18 @@ def _evaluate_consensus_paths(
         if fit.weights is not None
         else None,
         "folds": [
-            {**row, "fold": fold["fold"], "validation": fold["validation"]}
+            {
+                **{key: value for key, value in row.items() if key != "individual_weights"},
+                "fold": fold["fold"],
+                "validation": fold["validation"],
+            }
             for row, fold in zip(rows, folds, strict=True)
         ],
     }
     compare = user is not None and include_paired
     records = []
-    for fold, row, (values, rf, fees, metrics, error) in zip(
-        folds, report["folds"], fold_inputs, strict=True
+    for fold, row, model, (values, rf, fees, metrics, error) in zip(
+        folds, report["folds"], rows, fold_inputs, strict=True
     ):
         optimized = None
         if fit.weights is not None:
@@ -251,6 +274,19 @@ def _evaluate_consensus_paths(
                 row["realized_metrics"] = {key: optimized[key] for key in CONSENSUS_NET_METRICS}
             except (AnalyticsError, np.linalg.LinAlgError) as exc:
                 row["realized_error"] = str(exc)
+        elif (weights := model.get("individual_weights")) is not None:
+            number = fold["fold"]
+            if number not in individual_paths:
+                try:
+                    individual = validation_metrics(values, weights, rf, **fees)
+                    individual_paths[number] = {
+                        "individual_realized_metrics": {
+                            key: individual[key] for key in CONSENSUS_NET_METRICS
+                        }
+                    }
+                except (AnalyticsError, np.linalg.LinAlgError) as exc:
+                    individual_paths[number] = {"individual_realized_error": str(exc)}
+            row.update(individual_paths[number])
         if compare:
             try:
                 problem = error or row.get("realized_error")

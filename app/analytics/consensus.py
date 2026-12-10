@@ -11,6 +11,9 @@ from app.analytics.models import AnalyticsError, OptimizationResult
 from app.analytics.optimizer import PortfolioOptimizer
 
 TOLERANCE = 1e-7
+# Annual return/volatility units. Allow for the conic solver's 1e-10
+# feasibility tolerance when fixing the optima of the preceding stages.
+SHORTFALL_TOLERANCE = 1e-9
 # Relative agreement after the individual QP and Consensus feasibility solves.
 SHARPE_COMPARISON_TOLERANCE = 1e-7
 REGRET_AGGREGATIONS = ("mean", "rmse", "minimax")
@@ -219,11 +222,13 @@ def _has_better_candidate(aggregation, index, regrets):
     return own - best > TOLERANCE * max(1.0, abs(own), abs(best))
 
 
-def _individual_optima(markets, objective, risk_free_rate, target_return, user_weights):
+def _individual_optima(
+    markets, objective, risk_free_rate, target_return, user_weights, *, adjusted_limits=None
+):
     # An unavailable fold is represented by its estimation error; it stays in the report.
     rows = []
     optima = []
-    for market in markets:
+    for index, market in enumerate(markets):
         row = {
             "individual_status": None,
             "individual_value": None,
@@ -238,6 +243,7 @@ def _individual_optima(markets, objective, risk_free_rate, target_return, user_w
             continue
         row["covariance_parameters"] = market.covariance_parameters
         engine = market.engine
+        adjusted = None if adjusted_limits is None else float(adjusted_limits[index])
         if objective == "max_sharpe" and not market.sharpe_error:
             rank = len(engine.sharpe_sample_spectrum[0])
             if rank < len(engine.mean):
@@ -247,6 +253,8 @@ def _individual_optima(markets, objective, risk_free_rate, target_return, user_w
                 )
         if objective == "target_return":
             row["minimum_return"] = target_return
+            if adjusted is not None:
+                row["adjusted_minimum_return"] = adjusted
             if target_return is None:
                 row.update(
                     individual_status="unavailable", reason="Annual target return is required."
@@ -273,18 +281,27 @@ def _individual_optima(markets, objective, risk_free_rate, target_return, user_w
                 if market.controlled_volatility is not None
                 else "fixed_weight_covariance"
             )
+            if adjusted is not None:
+                row["adjusted_volatility_limit"] = adjusted
         try:
             if objective == "max_sharpe" and market.sharpe_error:
                 raise AnalyticsError(market.sharpe_error)
             if objective == "max_return_at_user_risk" and market.user_risk_error:
                 raise AnalyticsError(market.user_risk_error)
-            optimum = engine.optimize(
-                objective,
-                risk_free_rate,
-                target_return,
-                user_weights,
-                user_risk_limit=market.controlled_volatility,
-            )
+            if adjusted is None:
+                optimum = engine.optimize(
+                    objective,
+                    risk_free_rate,
+                    target_return,
+                    user_weights,
+                    user_risk_limit=market.controlled_volatility,
+                )
+            elif objective == "target_return":
+                optimum = engine.target_return(adjusted, retry_within_tolerance=True)
+            else:
+                optimum = engine.max_return_at_user_risk(
+                    user_weights, training_volatility=adjusted, retry_within_tolerance=True
+                )
             row["individual_status"] = optimum.status
             if optimum.weights is not None:
                 if objective == "max_sharpe":
@@ -296,11 +313,25 @@ def _individual_optima(markets, objective, risk_free_rate, target_return, user_w
                     row["individual_value"] = _objective_value(market, optimum.weights, objective)
                 if row["individual_value"] is not None:
                     optima[-1] = optimum.weights
+                    row["individual_weights"] = optimum.weights.tolist()
+                    if objective == "target_return":
+                        row["individual_modeled_return"] = float(engine.mean @ optimum.weights)
+                    if objective == "max_return_at_user_risk":
+                        row["individual_modeled_volatility"] = float(
+                            np.sqrt(optimum.weights @ engine.covariance @ optimum.weights)
+                        )
                 else:
                     row.update(
                         individual_status="undefined_sharpe", reason="Zero modeled volatility."
                     )
+            elif objective == "target_return" and optimum.status == "infeasible":
+                maximum = engine.maximum_return()
+                if maximum.weights is not None:
+                    row["maximum_individual_return"] = float(engine.mean @ maximum.weights)
             elif optimum.status == "risk_infeasible":
+                row["minimum_achievable_volatility"] = optimum.diagnostics.get(
+                    "minimum_achievable_volatility"
+                )
                 row["reason"] = (
                     "Controlled Validation volatility is below the minimum modeled "
                     "volatility achievable under the allocation constraints."
@@ -329,6 +360,193 @@ def _individual_optima(markets, objective, risk_free_rate, target_return, user_w
     return rows, optima, None
 
 
+def _fit_convex(markets, rows, objective, aggregations, *, adjusted=False):
+    engine = markets[0].engine
+    weights = engine.weights
+    rules = list(engine.rules)
+    losses = []
+    for market, row in zip(markets, rows, strict=True):
+        mean, covariance = market.engine.mean, market.engine.covariance
+        optimum = row["individual_value"]
+        if objective == "max_return_at_user_risk":
+            rules.append(
+                cp.SOC(
+                    row.get("adjusted_volatility_limit", row["volatility_limit"]),
+                    np.linalg.cholesky(covariance).T @ weights,
+                )
+            )
+            losses.append(optimum - mean @ weights)
+        else:
+            if objective == "target_return":
+                rules.append(
+                    mean @ weights >= row.get("adjusted_minimum_return", row["minimum_return"])
+                )
+            losses.append(cp.quad_form(weights, cp.psd_wrap(covariance)) - optimum)
+    # Put the epigraph in typical objective units to condition its conic solve.
+    scale = (
+        max(
+            float(
+                np.max(
+                    np.abs(
+                        market.engine.mean
+                        if objective == "max_return_at_user_risk"
+                        else market.engine.covariance
+                    )
+                )
+            )
+            for market in markets
+        )
+        or 1.0
+    )
+    fits = {}
+    retry = {"retry_within_tolerance": True} if adjusted else {}
+    for method in aggregations:
+        method_rules = rules
+        if method == "mean":
+            loss = cp.sum(losses) / len(rows)
+        elif method == "rmse":
+            # True fold regrets are nonnegative. The sum of squares of
+            # their upper bounds therefore gives the same minimum as RMSE.
+            upper = cp.Variable(len(rows), nonneg=True)
+            method_rules = rules + [cp.hstack(losses) / scale <= upper]
+            loss = cp.sum_squares(upper)
+        else:
+            loss = cp.max(cp.hstack(losses) / scale)
+        fit = engine._solve(cp.Problem(cp.Minimize(loss), method_rules), weights, **retry)
+        if method == "rmse" and fit.status == "optimal_inaccurate":
+            # The unsquared norm has the same minimizer and a different
+            # conic formulation for Clarabel to try.
+            fit = engine._solve(
+                cp.Problem(cp.Minimize(cp.norm(upper, 2)), method_rules), weights, **retry
+            )
+            fit.diagnostics["retried_with_norm_objective"] = True
+        if fit.status == "infeasible":
+            fit.diagnostics["reason"] = (
+                "No allocation satisfies the constraints of every Validation fold."
+            )
+        fits[method] = fit
+    return fits
+
+
+def _confirmed_individual_shortfall(row, objective):
+    if objective == "target_return":
+        maximum = row.get("maximum_individual_return")
+        return (
+            row["individual_status"] == "infeasible"
+            and maximum is not None
+            and maximum < row["minimum_return"] - TOLERANCE
+        )
+    minimum = row.get("minimum_achievable_volatility")
+    return (
+        row["individual_status"] == "risk_infeasible"
+        and minimum is not None
+        and minimum > row["volatility_limit"] + TOLERANCE
+    )
+
+
+def _fit_with_minimum_shortfall(
+    markets, rows, objective, risk_free_rate, target_return, user_weights, aggregations
+):
+    engine = markets[0].engine
+    weights = engine.weights
+    slacks = cp.Variable(len(markets), nonneg=True)
+    is_return = objective == "target_return"
+    if is_return:
+        limits = np.full(len(markets), target_return)
+        means = np.stack([market.engine.mean for market in markets])
+        deviation = limits - means @ weights
+    else:
+        limits = np.array([row["volatility_limit"] for row in rows])
+        factors = np.stack([np.linalg.cholesky(market.engine.covariance).T for market in markets])
+        deviation = cp.hstack([cp.norm(factor @ weights, 2) for factor in factors]) - limits
+
+    def actual_shortfalls(candidate):
+        residual = (
+            limits - means @ candidate
+            if is_return
+            else (np.linalg.norm(factors @ candidate, axis=1) - limits)
+        )
+        return np.maximum(0.0, residual)
+
+    def failed(stage, fit):
+        diagnostics = dict(fit.diagnostics, shortfall_stage=stage, underlying_status=fit.status)
+        reason = f"Minimum Shortfall could not verify the {stage} stage ({fit.status})."
+        diagnostics.setdefault("reason", reason)
+        return dict.fromkeys(
+            aggregations, OptimizationResult("shortfall_optimization_error", None, diagnostics)
+        ), rows
+
+    rules = [*engine.rules, deviation <= slacks]
+    mean_slack = cp.sum(slacks) / len(markets)
+    first = engine._solve(
+        cp.Problem(cp.Minimize(mean_slack), rules), weights, retry_within_tolerance=True
+    )
+    if first.weights is None:
+        return failed("mean", first)
+    minimum_mean = float(actual_shortfalls(first.weights).mean())
+    if minimum_mean <= SHORTFALL_TOLERANCE:
+        return failed(
+            "feasibility check",
+            unsuccessful(
+                "inconsistent_feasibility",
+                "The strict solve failed but its constraints are feasible.",
+            ),
+        )
+
+    mean_bound = minimum_mean + SHORTFALL_TOLERANCE
+    fixed_mean_rules = [*rules, mean_slack <= mean_bound]
+    second = engine._solve(
+        cp.Problem(cp.Minimize(cp.sum_squares(slacks)), fixed_mean_rules),
+        weights,
+        retry_within_tolerance=True,
+    )
+    if second.status == "optimal_inaccurate":
+        second = engine._solve(
+            cp.Problem(cp.Minimize(cp.norm(slacks, 2)), fixed_mean_rules),
+            weights,
+            retry_within_tolerance=True,
+        )
+    if second.weights is None:
+        return failed("RMSE", second)
+    shortfalls = actual_shortfalls(second.weights)
+    if abs(shortfalls.mean() - minimum_mean) > 2 * SHORTFALL_TOLERANCE:
+        return failed(
+            "RMSE",
+            unsuccessful(
+                "constraint_violation", "The candidate does not match the fixed mean shortfall."
+            ),
+        )
+    # Only pad relaxed bounds, to keep the face selected by both stages
+    # feasible in the individual and joint solves despite rounding.
+    frozen = shortfalls + np.where(shortfalls > 0, SHORTFALL_TOLERANCE, 0)
+    adjusted = limits - frozen if is_return else limits + frozen
+    adjusted_rows, _, refit_error = _individual_optima(
+        markets, objective, risk_free_rate, target_return, user_weights, adjusted_limits=adjusted
+    )
+    if refit_error is not None:
+        return failed("adjusted individual optima", refit_error)
+
+    fits = _fit_convex(markets, adjusted_rows, objective, aggregations, adjusted=True)
+    for aggregation, fit in fits.items():
+        if fit.status == "infeasible":
+            fit = OptimizationResult(
+                "shortfall_optimization_error",
+                None,
+                dict(
+                    fit.diagnostics,
+                    underlying_status=fit.status,
+                    reason="Regret solver could not verify the adjusted feasible constraints.",
+                ),
+            )
+            fits[aggregation] = fit
+        fit.diagnostics.update(
+            constraint_mode="minimum_shortfall",
+            minimum_mean_shortfall=minimum_mean,
+            minimum_rmse_shortfall=_aggregate_regret("rmse", shortfalls),
+        )
+    return fits, adjusted_rows
+
+
 def fit_consensus(markets, objective, *, risk_free_rate, target_return, user_weights):
     """Mean-regret solution used by existing callers and diagnostics."""
     return fit_consensus_methods(
@@ -353,82 +571,51 @@ def fit_consensus_methods(
     rows, optima, failure = _individual_optima(
         markets, objective, risk_free_rate, target_return, user_weights
     )
+    target_constrained = objective in {"target_return", "max_return_at_user_risk"}
     if failure is not None:
-        return {method: (failure, rows, None) for method in aggregations}
-    engine = markets[0].engine
-    constraints = engine.constraints
-    if objective == "max_sharpe":
+        verified = [_confirmed_individual_shortfall(row, objective) for row in rows]
+        if target_constrained and all(verified):
+            failure = OptimizationResult("target_unreachable_on_all_folds", None, {})
+            return {method: (failure, rows, None) for method in aggregations}
+        if not target_constrained or not all(
+            optimum is not None or shortfall
+            for optimum, shortfall in zip(optima, verified, strict=True)
+        ):
+            if target_constrained:
+                unverified = next(
+                    row
+                    for row, optimum, shortfall in zip(rows, optima, verified, strict=True)
+                    if optimum is None and not shortfall
+                )
+                status = unverified["individual_status"]
+                failure = unsuccessful(
+                    "unavailable"
+                    if status in {"infeasible", "risk_infeasible", "failed"}
+                    else status,
+                    unverified.get("reason", failure.diagnostics["reason"]),
+                )
+            return {method: (failure, rows, None) for method in aggregations}
+        fits, rows = _fit_with_minimum_shortfall(
+            markets, rows, objective, risk_free_rate, target_return, user_weights, aggregations
+        )
+    elif objective == "max_sharpe":
         fits = _multi_start_sharpe(
             markets,
             optima,
             np.array([row["individual_value"] for row in rows]),
             risk_free_rate,
-            constraints,
+            markets[0].engine.constraints,
             aggregations,
         )
     else:
-        weights = engine.weights
-        rules = list(engine.rules)
-        losses = []
-        for market, row in zip(markets, rows, strict=True):
-            mean, covariance = market.engine.mean, market.engine.covariance
-            optimum = row["individual_value"]
-            if objective == "max_return_at_user_risk":
-                rules.append(
-                    cp.SOC(row["volatility_limit"], np.linalg.cholesky(covariance).T @ weights)
-                )
-                losses.append(optimum - mean @ weights)
-            else:
-                if objective == "target_return":
-                    rules.append(mean @ weights >= target_return)
-                losses.append(cp.quad_form(weights, cp.psd_wrap(covariance)) - optimum)
-        # Put the epigraph in typical objective units to condition its conic solve.
-        scale = (
-            max(
-                float(
-                    np.max(
-                        np.abs(
-                            market.engine.mean
-                            if objective == "max_return_at_user_risk"
-                            else market.engine.covariance
-                        )
-                    )
-                )
-                for market in markets
+        fits = _fit_convex(markets, rows, objective, aggregations)
+        if target_constrained and all(fit.status == "infeasible" for fit in fits.values()):
+            fits, rows = _fit_with_minimum_shortfall(
+                markets, rows, objective, risk_free_rate, target_return, user_weights, aggregations
             )
-            or 1.0
-        )
-        fits = {}
-        for method in aggregations:
-            method_rules = rules
-            if method == "mean":
-                loss = cp.sum(losses) / len(rows)
-            elif method == "rmse":
-                # True fold regrets are nonnegative. The sum of squares of
-                # their upper bounds therefore gives the same minimum as RMSE.
-                upper = cp.Variable(len(rows), nonneg=True)
-                method_rules = rules + [cp.hstack(losses) / scale <= upper]
-                loss = cp.sum_squares(upper)
-            else:
-                loss = cp.max(cp.hstack(losses) / scale)
-            fit = engine._solve(cp.Problem(cp.Minimize(loss), method_rules), weights)
-            if method == "rmse" and fit.status == "optimal_inaccurate":
-                # The unsquared norm has the same minimizer and a different
-                # conic formulation for Clarabel to try.
-                fit = engine._solve(
-                    cp.Problem(cp.Minimize(cp.norm(upper, 2)), method_rules), weights
-                )
-                fit.diagnostics["retried_with_norm_objective"] = True
-            if fit.status == "infeasible":
-                fit.diagnostics["reason"] = (
-                    "No allocation satisfies the constraints of every Validation fold."
-                )
-            fits[method] = fit
 
     results = {
-        method: _evaluate_fit(
-            fit, markets, [row.copy() for row in rows], objective, risk_free_rate, target_return
-        )
+        method: _evaluate_fit(fit, markets, [row.copy() for row in rows], objective, risk_free_rate)
         for method, fit in fits.items()
     }
     valid = [
@@ -453,7 +640,7 @@ def fit_consensus_methods(
     return results
 
 
-def _evaluate_fit(fit, markets, rows, objective, risk_free_rate, target_return):
+def _evaluate_fit(fit, markets, rows, objective, risk_free_rate):
 
     if fit.weights is None:
         return fit, rows, None
@@ -473,11 +660,17 @@ def _evaluate_fit(fit, markets, rows, objective, risk_free_rate, target_return):
         if objective == "target_return":
             expected = float(engine.mean @ weights)
             row["consensus_modeled_return"] = expected
-            violation = max(violation, target_return - expected)
+            original = row["minimum_return"]
+            violation = max(violation, row.get("adjusted_minimum_return", original) - expected)
+            row["shortfall"] = max(0.0, original - expected)
         if objective == "max_return_at_user_risk":
             modeled = float(np.sqrt(weights @ engine.covariance @ weights))
             row["consensus_modeled_volatility"] = modeled
-            violation = max(violation, modeled - row["volatility_limit"])
+            original = row["volatility_limit"]
+            violation = max(violation, modeled - row.get("adjusted_volatility_limit", original))
+            row["shortfall"] = max(0.0, modeled - original)
+        if "shortfall" in row:
+            row["original_constraint_satisfied"] = row["shortfall"] <= TOLERANCE
         row.update(
             consensus_value=value,
             constraint_satisfied=violation <= TOLERANCE,
@@ -519,6 +712,14 @@ def _evaluate_fit(fit, markets, rows, objective, risk_free_rate, target_return):
             None,
         )
     fit.diagnostics["constraint_violation"] = max(row["constraint_violation"] for row in rows)
+    if objective in {"target_return", "max_return_at_user_risk"}:
+        fit.diagnostics.setdefault("constraint_mode", "strict")
+        shortfalls = [row["shortfall"] for row in rows]
+        fit.diagnostics.update(
+            mean_shortfall=float(np.mean(shortfalls)),
+            max_shortfall=max(shortfalls),
+            target_folds=sum(row["original_constraint_satisfied"] for row in rows),
+        )
     p5, p95 = np.quantile(regrets, [0.05, 0.95]).tolist()
     return (
         fit,

@@ -52,17 +52,26 @@ class PortfolioOptimizer:
         )
 
     def _solve(
-        self, problem: cp.Problem, variable: cp.Variable, *, normalize: bool = False
+        self,
+        problem: cp.Problem,
+        variable: cp.Variable,
+        *,
+        normalize: bool = False,
+        retry_within_tolerance: bool = False,
     ) -> OptimizationResult:
         started = time.perf_counter()
+        tolerances = (1e-10, 1e-8) if retry_within_tolerance else (1e-10,)
         try:
-            problem.solve(
-                solver="CLARABEL",
-                max_iter=300,
-                tol_gap_abs=1e-10,
-                tol_feas=1e-10,
-                tol_gap_rel=1e-10,
-            )
+            for tolerance in tolerances:
+                problem.solve(
+                    solver="CLARABEL",
+                    max_iter=300,
+                    tol_gap_abs=tolerance,
+                    tol_feas=tolerance,
+                    tol_gap_rel=tolerance,
+                )
+                if problem.status != cp.OPTIMAL_INACCURATE:
+                    break
         except cp.SolverError as exc:
             return OptimizationResult(
                 "solver_error", None, {"solver": "CLARABEL", "reason": str(exc)}
@@ -75,8 +84,13 @@ class PortfolioOptimizer:
             "iterations": stats.num_iters,
             "wall_seconds": time.perf_counter() - started,
         }
+        retried = tolerance != tolerances[0]
+        if retried:
+            diagnostics["solver_tolerance"] = tolerance
         if problem.status != cp.OPTIMAL or variable.value is None:
-            return OptimizationResult(str(problem.status), None, diagnostics)
+            return OptimizationResult(
+                "optimal_inaccurate" if retried else str(problem.status), None, diagnostics
+            )
         weights = np.asarray(variable.value).ravel()
         if normalize:
             if weights.sum() <= 0:
@@ -95,7 +109,11 @@ class PortfolioOptimizer:
         return self._solve(self.gmv_problem, self.weights)
 
     def max_return_at_user_risk(
-        self, user_weights, *, training_volatility=None
+        self,
+        user_weights,
+        *,
+        training_volatility=None,
+        retry_within_tolerance=False,
     ) -> OptimizationResult:
         if user_weights is None:
             raise AnalyticsError("My Portfolio requires explicit user_weights.")
@@ -137,7 +155,8 @@ class PortfolioOptimizer:
             cp.Maximize(self.mean @ self.weights),
             self.rules + [cp.SOC(risk_limit, risk_factor @ self.weights)],
         )
-        result = self._solve(problem, self.weights)
+        retry = {"retry_within_tolerance": True} if retry_within_tolerance else {}
+        result = self._solve(problem, self.weights, **retry)
         result.diagnostics["formulation"] = "volatility_second_order_cone"
         result.diagnostics["training_user_volatility"] = risk_limit
         result.diagnostics["risk_budget_source"] = (
@@ -163,9 +182,10 @@ class PortfolioOptimizer:
     def maximum_return(self) -> OptimizationResult:
         return self._solve(self.return_problem, self.weights)
 
-    def target_return(self, target: float) -> OptimizationResult:
+    def target_return(self, target: float, *, retry_within_tolerance=False) -> OptimizationResult:
         self.target.value = target
-        result = self._solve(self.target_problem, self.weights)
+        retry = {"retry_within_tolerance": True} if retry_within_tolerance else {}
+        result = self._solve(self.target_problem, self.weights, **retry)
         if result.weights is not None and float(self.mean @ result.weights) < target - 1e-7:
             return OptimizationResult("target_violation", None, result.diagnostics)
         return result

@@ -42,7 +42,27 @@ const statusLabels: Record<string, string> = {
   optimal_inaccurate: "Точность решения не подтверждена",
   infeasible_inaccurate: "Допустимость задачи не подтверждена",
   solver_error: "Ошибка решателя",
+  shortfall_optimization_error: "Точность Minimum Shortfall не подтверждена",
+  target_unreachable_on_all_folds:
+    "Цель недостижима ни на одном Validation-фолде",
 };
+
+const shortfallPoints = (value: number) => `${number(value * 100, 2)} п.п.`;
+
+function consensusStatus(outcome: ConsensusPortfolio) {
+  const { status, diagnostics, folds } = outcome;
+  if (status === "optimal" && diagnostics.constraint_mode === "strict") {
+    return "Оптимум найден. Исходные ограничения соблюдены на всех фолдах";
+  }
+  if (
+    status === "optimal" &&
+    diagnostics.constraint_mode === "minimum_shortfall" &&
+    typeof diagnostics.target_folds === "number"
+  ) {
+    return `Оптимум найден с минимальным отклонением от цели. Цель достигнута на ${diagnostics.target_folds} из ${folds.length} фолдов`;
+  }
+  return statusLabels[status] ?? status;
+}
 
 const regretMetrics = [
   ["mean", "Mean Regret"],
@@ -128,10 +148,11 @@ function RegretComparison({
             <tr>
               <th scope="row">Статус</th>
               {aggregations.map((method) => {
-                const { status, diagnostics } = methods[method];
+                const outcome = methods[method];
+                const { diagnostics } = outcome;
                 return (
                   <td key={method}>
-                    {statusLabels[status] ?? status}
+                    {consensusStatus(outcome)}
                     {typeof diagnostics.reason === "string" && (
                       <small>{diagnostics.reason}</small>
                     )}
@@ -210,6 +231,122 @@ function SharpeDetails({ values }: { values?: ConsensusSharpe | null }) {
   );
 }
 
+function FoldConstraints({
+  fold,
+  commonAllocation,
+  showCommonDiagnostic,
+}: {
+  fold: ConsensusPortfolio["folds"][number];
+  commonAllocation: boolean;
+  showCommonDiagnostic: boolean;
+}) {
+  const achievedReturn = commonAllocation
+    ? fold.consensus_modeled_return
+    : (fold.individual_modeled_return ?? fold.maximum_individual_return);
+  const volatility = commonAllocation
+    ? fold.consensus_modeled_volatility
+    : fold.individual_modeled_volatility;
+  let status = "—";
+  if (fold.original_constraint_satisfied != null) {
+    status = fold.original_constraint_satisfied
+      ? "Цель достигнута"
+      : "Цель не достигнута";
+  } else if (fold.constraint_satisfied != null) {
+    status = fold.constraint_satisfied ? "Соблюдены" : "Нарушены";
+  } else if (!commonAllocation && fold.individual_value != null) {
+    status =
+      fold.minimum_return != null
+        ? "Цель достижима с отдельными весами"
+        : "Индивидуальный оптимум найден";
+  } else if (
+    fold.individual_status === "infeasible" ||
+    fold.individual_status === "risk_infeasible"
+  ) {
+    status =
+      fold.minimum_return != null
+        ? "Цель недостижима на фолде"
+        : "Нет допустимого портфеля на фолде";
+  }
+  return (
+    <td>
+      {status}
+      {fold.minimum_return != null && (
+        <small>
+          {achievedReturn != null && (
+            <>
+              {fold.maximum_individual_return != null && !commonAllocation
+                ? "Максимум на фолде"
+                : commonAllocation
+                  ? "Доходность"
+                  : "Доходность индивидуального оптимума"}{" "}
+              {percent(achievedReturn)} /{" "}
+            </>
+          )}
+          {fold.original_constraint_satisfied == null ? "минимум" : "цель"}{" "}
+          {percent(fold.minimum_return)}
+        </small>
+      )}
+      {showCommonDiagnostic && fold.diagnostic_common_return != null && (
+        <small>
+          На диагностических общих весах{" "}
+          {percent(fold.diagnostic_common_return)}
+          {fold.minimum_return != null &&
+            fold.diagnostic_common_return < fold.minimum_return - 1e-7 &&
+            " · ниже цели"}
+        </small>
+      )}
+      {fold.volatility_limit != null && (
+        <small>
+          {volatility != null && <>Волатильность {percent(volatility)} / </>}
+          лимит {percent(fold.volatility_limit)}
+        </small>
+      )}
+      {fold.shortfall != null && (
+        <small>Shortfall {shortfallPoints(fold.shortfall)}</small>
+      )}
+      {(fold.adjusted_minimum_return != null ||
+        fold.adjusted_volatility_limit != null) && (
+        <>
+          <small>
+            Скорректированное ограничение{" "}
+            {fold.adjusted_minimum_return != null
+              ? `≥ ${percent(fold.adjusted_minimum_return)}`
+              : `≤ ${percent(fold.adjusted_volatility_limit)}`}
+          </small>
+          {fold.constraint_satisfied != null && (
+            <small>
+              {fold.constraint_satisfied
+                ? "Скорректированное ограничение соблюдено"
+                : "Скорректированное ограничение нарушено"}
+            </small>
+          )}
+        </>
+      )}
+      {fold.sharpe_warning && <small>{fold.sharpe_warning}</small>}
+    </td>
+  );
+}
+
+function FoldNetMetrics({
+  metrics,
+  error,
+}: {
+  metrics?: Record<string, number | null> | null;
+  error?: string | null;
+}) {
+  return (
+    <td>
+      {metrics
+        ? consensusNetMetrics.map(([key, label, formatValue]) => (
+            <small key={key}>
+              {label} {formatValue(metrics[key])}
+            </small>
+          ))
+        : (error ?? "—")}
+    </td>
+  );
+}
+
 function ConsensusPortfolioView({
   result,
   instruments,
@@ -253,6 +390,20 @@ function ConsensusPortfolioView({
   ];
   const activeColumn = methods ? 3 + aggregations.indexOf(aggregation) : 3;
   const { regret, diagnostics } = outcome;
+  const maximumCommonReturn =
+    typeof diagnostics.maximum_common_return === "number"
+      ? diagnostics.maximum_common_return
+      : null;
+  const individuallyFeasible =
+    outcome.status === "infeasible" &&
+    objective === "target_return" &&
+    outcome.folds.length > 0 &&
+    outcome.folds.every((fold) => fold.individual_value != null);
+  const missingDiagnostics =
+    individuallyFeasible &&
+    outcome.folds.every((fold) => fold.individual_modeled_return == null);
+  const showIndividualNet = !outcome.weights;
+  const unreachable = outcome.status === "target_unreachable_on_all_folds";
   return (
     <section className="subsection" aria-label="Cross-Fold Consensus Portfolio">
       <h3>Cross-Fold Consensus Portfolio</h3>
@@ -281,10 +432,36 @@ function ConsensusPortfolioView({
         </div>
       )}
       <p role="status">
-        {statusLabels[outcome.status] ?? outcome.status}
-        {outcome.weights && " · Ограничения соблюдены на каждом фолде"}
+        {consensusStatus(outcome)}
+        {outcome.weights &&
+          diagnostics.constraint_mode == null &&
+          " · Ограничения соблюдены на каждом фолде"}
+        {diagnostics.constraint_mode === "minimum_shortfall" &&
+          typeof diagnostics.mean_shortfall === "number" &&
+          typeof diagnostics.max_shortfall === "number" &&
+          ` · Среднее отклонение ${shortfallPoints(diagnostics.mean_shortfall)}, максимальное ${shortfallPoints(diagnostics.max_shortfall)}`}
         {typeof diagnostics.reason === "string" && ` · ${diagnostics.reason}`}
       </p>
+      {individuallyFeasible && (
+        <p className="hint">
+          Для каждого фолда подобраны свои веса, которые достигают цели. Единого
+          набора весов, удовлетворяющего всем фолдам, нет.
+        </p>
+      )}
+      {missingDiagnostics && (
+        <p className="hint">
+          В этом результате сохранены только значения индивидуальных оптимумов.
+          Запустите Cross-Validation заново, чтобы увидеть диагностику общих
+          весов, модельные доходности и результаты Net по фолдам.
+        </p>
+      )}
+      {maximumCommonReturn != null && (
+        <p className="hint">
+          Лучший достижимый минимум модельной доходности при единых весах —{" "}
+          {percent(maximumCommonReturn)}. В столбце «Ограничения» показаны
+          доходности этих диагностических весов по фолдам.
+        </p>
+      )}
       {objective === "max_sharpe" && (
         <p className="hint">
           Модельный Sharpe показан крупным шрифтом. Волатильность и Historical
@@ -387,7 +564,14 @@ function ConsensusPortfolioView({
               <th scope="col">Consensus</th>
               <th scope="col">Regret</th>
               <th scope="col">Ограничения</th>
-              {methods && <th scope="col">Результаты Net</th>}
+              {methods && (
+                <th scope="col">
+                  Результаты Net
+                  {showIndividualNet && !unreachable && (
+                    <small>Индивидуальный оптимум</small>
+                  )}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -400,7 +584,7 @@ function ConsensusPortfolioView({
                 <td>
                   {format(fold.individual_value)}
                   <SharpeDetails values={fold.individual_sharpe} />
-                  {fold.individual_value == null && (
+                  {fold.individual_value == null && !unreachable && (
                     <small>
                       {fold.reason ??
                         statusLabels[fold.individual_status] ??
@@ -424,36 +608,28 @@ function ConsensusPortfolioView({
                     <small>{fold.optimization_error}</small>
                   )}
                 </td>
-                <td>
-                  {fold.constraint_satisfied == null
-                    ? "—"
-                    : fold.constraint_satisfied
-                      ? "Соблюдены"
-                      : "Нарушены"}
-                  {fold.minimum_return != null && (
-                    <small>
-                      Доходность {percent(fold.consensus_modeled_return)} /
-                      минимум {percent(fold.minimum_return)}
-                    </small>
-                  )}
-                  {fold.volatility_limit != null && (
-                    <small>
-                      Волатильность {percent(fold.consensus_modeled_volatility)}{" "}
-                      / лимит {percent(fold.volatility_limit)}
-                    </small>
-                  )}
-                  {fold.sharpe_warning && <small>{fold.sharpe_warning}</small>}
-                </td>
+                {unreachable ? (
+                  <td>—</td>
+                ) : (
+                  <FoldConstraints
+                    fold={fold}
+                    commonAllocation={!!outcome.weights}
+                    showCommonDiagnostic={maximumCommonReturn != null}
+                  />
+                )}
                 {methods && (
-                  <td>
-                    {fold.realized_metrics
-                      ? consensusNetMetrics.map(([key, label, formatValue]) => (
-                          <small key={key}>
-                            {label} {formatValue(fold.realized_metrics?.[key])}
-                          </small>
-                        ))
-                      : (fold.realized_error ?? "—")}
-                  </td>
+                  <FoldNetMetrics
+                    metrics={
+                      showIndividualNet
+                        ? fold.individual_realized_metrics
+                        : fold.realized_metrics
+                    }
+                    error={
+                      showIndividualNet
+                        ? fold.individual_realized_error
+                        : fold.realized_error
+                    }
+                  />
                 )}
               </tr>
             ))}

@@ -16,8 +16,8 @@ from app.analytics.paired_comparison import validation_metrics
 from app.schemas.frontier import CrossValidationResult
 
 
-def markets(means, variances, *, budgets=None):
-    constraints = build_constraints(["1", "2"])
+def markets(means, variances, *, budgets=None, constraints=None):
+    constraints = constraints or build_constraints(["1", "2"])
     budgets = budgets or [None] * len(means)
     return [
         ValidationMarket(PortfolioOptimizer(np.array(mean), np.diag(var), constraints), {}, risk)
@@ -116,21 +116,179 @@ def test_sharpe_rechecks_a_stalled_method_using_the_other_solutions(monkeypatch)
     assert regret["mean"] <= min(result[2]["mean"] for result in results.values()) + 1e-7
 
 
-def test_target_return_respects_every_fold_and_reports_joint_infeasibility():
+def test_target_return_uses_lexicographic_shortfall_only_when_necessary():
     folds = markets([[0.12, 0.01], [0.01, 0.12]], [[1.0, 3.0], [1.0, 3.0]])
-    impossible = fit_consensus_methods(
+    relaxed = fit_consensus_methods(
         folds, "target_return", risk_free_rate=0.03, target_return=0.10, user_weights=None
     )
-    for fit, rows, regret in impossible.values():
-        assert fit.status == "infeasible" and fit.weights is regret is None
-        assert all(row["individual_status"] == "optimal" for row in rows)
-    possible = fit_consensus_methods(
+    # The mean shortfall has an interval of minimizers. RMSE selects
+    # the equal split of the remaining 7 percentage points across the folds.
+    for fit, rows, regret in relaxed.values():
+        assert fit.status == "optimal"
+        assert fit.diagnostics["constraint_mode"] == "minimum_shortfall"
+        assert fit.diagnostics["minimum_mean_shortfall"] == pytest.approx(0.035)
+        assert fit.diagnostics["minimum_rmse_shortfall"] == pytest.approx(0.035)
+        np.testing.assert_allclose(fit.weights, [0.5, 0.5], atol=1e-6)
+        assert [row["adjusted_minimum_return"] for row in rows] == pytest.approx([0.065, 0.065])
+        assert [row["individual_value"] for row in rows] == pytest.approx([0.75, 1.0], abs=1e-6)
+        assert [row["regret"] for row in rows] == pytest.approx([0.25, 0.0], abs=1e-6)
+        assert all(
+            row["constraint_satisfied"] and not row["original_constraint_satisfied"] for row in rows
+        )
+        assert regret["mean"] >= -1e-7
+    strict = fit_consensus_methods(
         folds, "target_return", risk_free_rate=0.03, target_return=0.06, user_weights=None
     )
-    for fit, rows, _ in possible.values():
+    for fit, rows, _ in strict.values():
         assert fit.status == "optimal"
+        assert fit.diagnostics["constraint_mode"] == "strict"
+        assert fit.diagnostics["mean_shortfall"] <= 1e-9
+        np.testing.assert_allclose(fit.weights, [6 / 11, 5 / 11], atol=1e-7)
         assert all(row["consensus_modeled_return"] >= 0.06 - 1e-7 for row in rows)
-        assert all(row["constraint_satisfied"] for row in rows)
+        assert all(row["original_constraint_satisfied"] for row in rows)
+
+
+@pytest.mark.parametrize("unreachable_last_fold", [False, True])
+def test_cv_simulates_consensus_on_every_fold_with_adjusted_target(unreachable_last_fold):
+    means = [[0.12, 0.01], [0.12, 0.01], [0.01, 0.12], [0.01, 0.12]]
+    if unreachable_last_fold:
+        means[-1] = [0.04, 0.02]
+    rng = np.random.default_rng(123)
+    blocks = rng.normal(0, 0.02, (4, 60, 2))
+    blocks -= blocks.mean(axis=1, keepdims=True)
+    blocks += np.asarray(means)[:, None, :] / 12
+    frame = pd.DataFrame(
+        blocks.reshape(240, 2),
+        index=pd.period_range("2000-01", periods=240, freq="M"),
+        columns=["1", "2"],
+    )
+    result = analyze_cross_validation(
+        ReturnPanel(frame, list(frame.columns)),
+        objective="target_return",
+        target_return=0.10,
+        user_weights={"1": 0.5, "2": 0.5},
+    )
+    parsed = CrossValidationResult.model_validate(result)
+    methods = parsed.consensus_aggregations["target_return"]
+    for method, report in methods.items():
+        assert report.status == "optimal" and report.weights is not None
+        assert report.diagnostics["constraint_mode"] == "minimum_shortfall"
+        paired_key = "consensus" if method == "mean" else method
+        comparison = result["validation_competitors"]["target_return"][paired_key]
+        assert comparison["valid_count"] == 4
+        for row, shared, paired in zip(
+            report.folds, methods["mean"].folds, comparison["results"], strict=True
+        ):
+            assert row.adjusted_minimum_return == shared.adjusted_minimum_return
+            assert row.individual_value == shared.individual_value
+            assert row.consensus_modeled_return >= row.adjusted_minimum_return - 1e-7
+            assert row.individual_modeled_return >= row.adjusted_minimum_return - 1e-7
+            assert row.realized_metrics["annualized_cagr"] == paired["optimized"]["annualized_cagr"]
+            assert row.regret == pytest.approx(row.consensus_value - row.individual_value)
+            assert row.shortfall == pytest.approx(max(0, 0.10 - row.consensus_modeled_return))
+        if unreachable_last_fold:
+            assert report.folds[-1].adjusted_minimum_return <= 0.04 + 1e-7
+
+
+def test_minimum_shortfall_retains_asset_and_group_bounds():
+    constraints = build_constraints(
+        ["1", "2"],
+        asset_bounds={"1": {"max": 0.65}, "2": {"min": 0.2}},
+        group_bounds={"group": {"min": 0.6}},
+        memberships={"group": ["1"]},
+    )
+    folds = markets(
+        [[0.16, 0.01], [0.01, 0.40]],
+        [[1.0, 3.0], [1.0, 3.0]],
+        constraints=constraints,
+    )
+    results = fit_consensus_methods(
+        folds, "target_return", risk_free_rate=0.03, target_return=0.13, user_weights=None
+    )
+    for fit, rows, _ in results.values():
+        assert fit.status == "optimal"
+        constraints.require_feasible(fit.weights)
+        for row in rows:
+            constraints.require_feasible(np.array(row["individual_weights"]))
+        achieved = [row["consensus_modeled_return"] for row in rows]
+        assert fit.diagnostics["mean_shortfall"] == pytest.approx(
+            np.maximum(0, 0.13 - np.array(achieved)).mean()
+        )
+        assert achieved[1] > 0.13
+        assert rows[1]["shortfall"] == 0
+
+
+@pytest.mark.parametrize("objective", ["target_return", "max_return_at_user_risk"])
+def test_no_consensus_when_every_individual_target_is_unreachable(objective, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("An all-unreachable problem must not start Minimum Shortfall")
+
+    monkeypatch.setattr(consensus, "_fit_with_minimum_shortfall", unexpected)
+    folds = markets([[0.12, 0.01], [0.01, 0.12]], [[1.0, 9.0], [9.0, 1.0]], budgets=[0.8, 0.8])
+    results = fit_consensus_methods(
+        folds,
+        objective,
+        risk_free_rate=0.03,
+        target_return=0.14,
+        user_weights=np.array([0.5, 0.5]),
+    )
+    assert all(
+        fit.status == "target_unreachable_on_all_folds" and fit.weights is regret is None
+        for fit, _, regret in results.values()
+    )
+
+
+def test_solver_failure_does_not_activate_minimum_shortfall(monkeypatch):
+    folds = markets([[0.12, 0.01], [0.01, 0.03]], [[1.0, 3.0], [1.0, 3.0]])
+    monkeypatch.setattr(
+        folds[0].engine,
+        "target_return",
+        lambda *_: OptimizationResult("optimal_inaccurate", None, {}),
+    )
+    results = fit_consensus_methods(
+        folds, "target_return", risk_free_rate=0.03, target_return=0.10, user_weights=None
+    )
+    assert all(
+        fit.status == "optimal_inaccurate" and fit.weights is None for fit, _, _ in results.values()
+    )
+
+
+def test_unreachable_cv_retains_user_metrics_and_skips_consensus_paths(panel):
+    user = dict.fromkeys(panel.assets, 1 / len(panel.assets))
+    result = analyze_cross_validation(
+        panel, objective="target_return", target_return=1.0, user_weights=user
+    )
+    methods = result["consensus_aggregations"]["target_return"]
+    comparisons = result["validation_competitors"]["target_return"]
+    assert comparisons["train"] == result["paired_comparison"]
+    for method, report in methods.items():
+        assert report["status"] == "target_unreachable_on_all_folds"
+        assert report["weights"] is report["regret"] is None
+        assert report["weights_comparison"]["user"] == user
+        assert all("realized_metrics" not in row for row in report["folds"])
+        records = comparisons["consensus" if method == "mean" else method]["results"]
+        assert len(records) == result["cv_folds"]
+        assert all(row["optimized"] is None and row["user"] is not None for row in records)
+
+
+def test_risk_shortfall_when_only_one_fold_is_individually_feasible():
+    folds = markets([[0.1, 0.2], [0.4, 0.1]], [[1.0, 9.0], [9.0, 1.0]], budgets=[1.0, 0.8])
+    results = fit_consensus_methods(
+        folds,
+        "max_return_at_user_risk",
+        risk_free_rate=0.03,
+        target_return=None,
+        user_weights=np.array([0.5, 0.5]),
+    )
+    for fit, rows, _ in results.values():
+        assert fit.status == "optimal"
+        assert fit.diagnostics["constraint_mode"] == "minimum_shortfall"
+        assert fit.diagnostics["minimum_mean_shortfall"] == pytest.approx(np.sqrt(2.5) - 0.9)
+        for row in rows:
+            assert row["shortfall"] == pytest.approx(
+                max(0, row["consensus_modeled_volatility"] - row["volatility_limit"])
+            )
+            assert row["constraint_satisfied"]
 
 
 def test_my_portfolio_budgets_are_fold_local_and_can_be_jointly_infeasible(panel):
@@ -153,16 +311,26 @@ def test_my_portfolio_budgets_are_fold_local_and_can_be_jointly_infeasible(panel
                 row["individual_value"] - market.engine.mean @ fit.weights
             )
     restricted = markets([[0.1, 0.2], [0.4, 0.1]], [[1.0, 9.0], [9.0, 1.0]], budgets=[1.0, 1.0])
-    joint, rows, _ = fit_consensus(
+    adjusted = fit_consensus_methods(
         restricted,
         "max_return_at_user_risk",
         risk_free_rate=0.03,
         target_return=None,
         user_weights=weights,
     )
-    assert all(row["individual_status"] == "optimal" for row in rows)
-    assert joint.status == "infeasible"
-    assert all(row["risk_budget_source"] == "controlled_validation_net" for row in rows)
+    for fit, rows, _ in adjusted.values():
+        assert fit.status == "optimal"
+        assert fit.diagnostics["constraint_mode"] == "minimum_shortfall"
+        assert fit.diagnostics["minimum_mean_shortfall"] == pytest.approx(np.sqrt(2.5) - 1)
+        for market, row, shared in zip(restricted, rows, adjusted["mean"][1], strict=True):
+            assert row["risk_budget_source"] == "controlled_validation_net"
+            assert row["adjusted_volatility_limit"] == shared["adjusted_volatility_limit"]
+            assert row["individual_value"] == shared["individual_value"]
+            assert row["individual_modeled_volatility"] <= row["adjusted_volatility_limit"] + 1e-7
+            assert row["consensus_modeled_volatility"] <= row["adjusted_volatility_limit"] + 1e-7
+            assert row["regret"] == pytest.approx(
+                row["individual_value"] - market.engine.mean @ fit.weights
+            )
 
     panel.control_config = {
         "mode": "trend",

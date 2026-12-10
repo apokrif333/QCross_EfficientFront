@@ -264,8 +264,17 @@ export interface ConsensusPortfolio {
     regret: number | null;
     constraint_satisfied: boolean | null;
     minimum_return?: number | null;
+    adjusted_minimum_return?: number | null;
+    individual_modeled_return?: number | null;
+    maximum_individual_return?: number | null;
+    diagnostic_common_return?: number | null;
     consensus_modeled_return?: number | null;
     volatility_limit?: number | null;
+    adjusted_volatility_limit?: number | null;
+    minimum_achievable_volatility?: number | null;
+    shortfall?: number | null;
+    original_constraint_satisfied?: boolean | null;
+    individual_modeled_volatility?: number | null;
     consensus_modeled_volatility?: number | null;
     risk_budget_source?: string | null;
     reason?: string | null;
@@ -275,6 +284,8 @@ export interface ConsensusPortfolio {
     optimization_error?: string | null;
     realized_metrics?: Record<string, number | null> | null;
     realized_error?: string | null;
+    individual_realized_metrics?: Record<string, number | null> | null;
+    individual_realized_error?: string | null;
   }[];
 }
 

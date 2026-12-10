@@ -520,6 +520,194 @@ it("shows the target return field only for the Target Return objective in CV", (
   expect(screen.getByLabelText(label)).toHaveValue(8);
 });
 
+it("shows successful individual results and identifies genuinely unreachable targets", () => {
+  const first = {
+    fold: 1,
+    validation: { start: "2000-01", end: "2004-12", observations: 60 },
+    individual_status: "optimal",
+    individual_value: 0.002,
+    individual_modeled_return: 0.06,
+    individual_realized_metrics: { annualized_cagr: 0.045 },
+    consensus_value: null,
+    regret: null,
+    minimum_return: 0.06,
+    constraint_satisfied: null,
+  };
+  const secondPeriod = { start: "2005-01", end: "2009-12", observations: 60 };
+  function renderResult(locallyInfeasible: boolean, legacy = false) {
+    const report: ConsensusPortfolio = {
+      evaluation: "retrospective_validation_optimization",
+      status: "infeasible",
+      weights: null,
+      weights_comparison: {
+        user: null,
+        full_history: null,
+        averaged_train: null,
+      },
+      regret: null,
+      diagnostics:
+        locallyInfeasible || legacy ? {} : { maximum_common_return: 0.0556 },
+      folds: [
+        {
+          ...first,
+          diagnostic_common_return: locallyInfeasible ? null : 0.0556,
+        },
+        locallyInfeasible
+          ? {
+              ...first,
+              fold: 2,
+              validation: secondPeriod,
+              individual_status: "infeasible",
+              individual_value: null,
+              individual_modeled_return: null,
+              individual_realized_metrics: null,
+              maximum_individual_return: 0.04,
+            }
+          : {
+              ...first,
+              fold: 2,
+              validation: secondPeriod,
+              diagnostic_common_return: 0.07,
+            },
+      ].map((fold) =>
+        legacy
+          ? {
+              ...fold,
+              individual_modeled_return: null,
+              individual_realized_metrics: null,
+            }
+          : fold,
+      ),
+    };
+    const result = {
+      assets: [],
+      objective: "target_return",
+      folds: [],
+      consensus_aggregations: {
+        target_return: { mean: report, rmse: report, minimax: report },
+      },
+    } as unknown as CVResult;
+    return <CVConsensusResults result={result} instruments={[]} />;
+  }
+  const { rerender } = render(renderResult(false));
+  const table = within(
+    screen.getByRole("table", {
+      name: "Ошибка Consensus по Validation-фолдам",
+    }),
+  );
+  const row = (fold: number) =>
+    within(table.getByRole("rowheader", { name: String(fold) }).closest("tr")!);
+  expect(screen.getByText(/при единых весах — 5.56%/)).toBeVisible();
+  expect(row(1).getByText("Цель достижима с отдельными весами")).toBeVisible();
+  expect(row(1).getByText(/5.56% · ниже цели/)).toBeVisible();
+  expect(row(1).getByText("CAGR 4.50%")).toBeVisible();
+  expect(row(1).getAllByRole("cell")[2]).toHaveTextContent(/^—$/);
+  expect(row(2).getByText("Цель достижима с отдельными весами")).toBeVisible();
+  rerender(renderResult(true));
+  expect(row(1).getByText("CAGR 4.50%")).toBeVisible();
+  expect(row(2).getByText("Цель недостижима на фолде")).toBeVisible();
+  expect(
+    row(2).getByText("Максимум на фолде 4.00% / минимум 6.00%"),
+  ).toBeVisible();
+  expect(row(2).getAllByRole("cell").at(-1)).toHaveTextContent(/^—$/);
+  rerender(renderResult(false, true));
+  expect(screen.getByText(/Запустите Cross-Validation заново/)).toBeVisible();
+  expect(row(1).getAllByRole("cell").at(-1)).toHaveTextContent(/^—$/);
+});
+
+it("reports Minimum Shortfall in the existing rows and leaves unreachable Consensus results blank", () => {
+  const fold = {
+    fold: 1,
+    validation: { start: "2020-01", end: "2024-12", observations: 60 },
+    individual_status: "optimal",
+    individual_value: 0.01,
+    consensus_value: 0.02,
+    regret: 0.01,
+    minimum_return: 0.06,
+    adjusted_minimum_return: 0.0554,
+    consensus_modeled_return: 0.0554,
+    shortfall: 0.0046,
+    original_constraint_satisfied: false,
+    constraint_satisfied: true,
+    realized_metrics: { annualized_cagr: 0.04 },
+  };
+  const weights_comparison = {
+    user: { "1": 0.5, "2": 0.5 },
+    full_history: { "1": 0.6, "2": 0.4 },
+    averaged_train: { "1": 0.7, "2": 0.3 },
+  };
+  const shortfall: ConsensusPortfolio = {
+    evaluation: "retrospective_validation_optimization",
+    status: "optimal",
+    weights: { "1": 0.8, "2": 0.2 },
+    weights_comparison,
+    regret: null,
+    diagnostics: {
+      constraint_mode: "minimum_shortfall",
+      target_folds: 0,
+      mean_shortfall: 0.0046,
+      max_shortfall: 0.0046,
+    },
+    folds: [fold],
+  };
+  const impossible: ConsensusPortfolio = {
+    ...shortfall,
+    status: "target_unreachable_on_all_folds",
+    weights: null,
+    diagnostics: {},
+    folds: [
+      {
+        ...fold,
+        individual_status: "infeasible",
+        individual_value: null,
+        consensus_value: null,
+        regret: null,
+        constraint_satisfied: null,
+        realized_metrics: null,
+      },
+    ],
+  };
+  function view(report: ConsensusPortfolio) {
+    const result = {
+      assets: ["1", "2"],
+      objective: "target_return",
+      folds: [],
+      consensus_aggregations: {
+        target_return: { mean: report, rmse: report, minimax: report },
+      },
+    } as unknown as CVResult;
+    return <CVConsensusResults result={result} instruments={[]} />;
+  }
+  const { rerender } = render(view(shortfall));
+  const status = () => screen.getByRole("status");
+  expect(status()).toHaveTextContent(/Цель достигнута на 0 из 1 фолдов/);
+  expect(status()).toHaveTextContent(
+    /Среднее отклонение 0.46 п.п., максимальное 0.46 п.п./,
+  );
+  const table = within(
+    screen.getByRole("table", {
+      name: "Ошибка Consensus по Validation-фолдам",
+    }),
+  );
+  expect(table.getByText("Цель не достигнута")).toBeVisible();
+  expect(table.getByText("Доходность 5.54% / цель 6.00%")).toBeVisible();
+  expect(table.getByText("Shortfall 0.46 п.п.")).toBeVisible();
+  expect(
+    table.getByText("Скорректированное ограничение соблюдено"),
+  ).toBeVisible();
+  expect(table.getByText("CAGR 4.00%")).toBeVisible();
+  rerender(view(impossible));
+  expect(status()).toHaveTextContent(
+    "Цель недостижима ни на одном Validation-фолде",
+  );
+  expect(table.queryByText("CAGR 4.00%")).not.toBeInTheDocument();
+  const weights = within(
+    screen.getByRole("table", { name: "Сравнение весов Consensus" }),
+  );
+  expect(weights.getByText("60.00%")).toBeVisible();
+  expect(weights.getByText("70.00%")).toBeVisible();
+});
+
 it("shows both Sharpe denominators and an optimization error on the affected fold", () => {
   const result = {
     assets: ["1", "2"],

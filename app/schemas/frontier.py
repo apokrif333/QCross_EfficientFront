@@ -369,8 +369,17 @@ class ConsensusFoldRead(BaseModel):
     constraint_satisfied: bool | None
     constraint_violation: float | None = None
     minimum_return: float | None = None
+    adjusted_minimum_return: float | None = None
+    individual_modeled_return: float | None = None
+    maximum_individual_return: float | None = None
+    diagnostic_common_return: float | None = None
     consensus_modeled_return: float | None = None
     volatility_limit: float | None = None
+    adjusted_volatility_limit: float | None = None
+    minimum_achievable_volatility: float | None = None
+    shortfall: float | None = None
+    original_constraint_satisfied: bool | None = None
+    individual_modeled_volatility: float | None = None
     consensus_modeled_volatility: float | None = None
     risk_budget_source: str | None = None
     covariance_parameters: dict[str, Any] | None = None
@@ -381,6 +390,8 @@ class ConsensusFoldRead(BaseModel):
     optimization_error: str | None = None
     realized_metrics: dict[str, float | None] | None = None
     realized_error: str | None = None
+    individual_realized_metrics: dict[str, float | None] | None = None
+    individual_realized_error: str | None = None
 
 
 class ConsensusPortfolioRead(BaseModel):

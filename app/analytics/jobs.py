@@ -26,6 +26,8 @@ PROGRESS_KINDS = CALIBRATION_KINDS | {
     "adaptive-momentum",
     "stability-samples",
     "stability-analysis",
+    "factor-analysis",
+    "factor-bootstrap",
 }
 
 
@@ -33,6 +35,7 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
     # Imports inside the worker keep process management independent of numerical code.
     from threadpoolctl import threadpool_limits
 
+    from app.analytics import factor_stability
     from app.analytics.adaptive_markets import create_markets
     from app.analytics.adaptive_momentum import adaptive_path, adaptive_real, analyze_adaptive
     from app.analytics.bootstrap import analyze_bootstrap, analyze_resampled_frontier
@@ -79,6 +82,10 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         "adaptive-momentum": analyze_adaptive,
         "adaptive-momentum-path": adaptive_path,
         "adaptive-momentum-real": adaptive_real,
+        "factor-analysis": factor_stability.analyze,
+        "factor-samples": factor_stability.generate_samples,
+        "factor-bootstrap": factor_stability.analyze_bootstrap,
+        "factor-detail": factor_stability.detail,
     }
     try:
         api_request = options.pop("_api_request", None)
@@ -114,6 +121,12 @@ def _worker(connection, panel, kind: str, options: dict) -> None:
         if kind in {"stability-samples", "stability-analysis"}:
             result = {
                 "stability_lab": True,
+                "reproducibility": result.pop("reproducibility"),
+                "data": result,
+            }
+        if kind.startswith("factor-"):
+            result = {
+                "factor_lab": True,
                 "reproducibility": result.pop("reproducibility"),
                 "data": result,
             }
@@ -184,7 +197,13 @@ class AnalyticsJobs:
         self.lock = RLock()
 
     def _timeout(self, job: _Job) -> float:
-        if job.kind in {"adaptive-momentum", "stability-samples", "stability-analysis"}:
+        if job.kind in {
+            "adaptive-momentum",
+            "stability-samples",
+            "stability-analysis",
+            "factor-analysis",
+            "factor-bootstrap",
+        }:
             return max(self.timeout, 1800)
         return (
             max(self.timeout, 600)

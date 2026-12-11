@@ -444,6 +444,15 @@ export function runRebalancingStability<T>(
   return submitJob<{ data: T }>(kind, body, onProgress, signal);
 }
 
+export function runFactorLab<T>(
+  kind: "factor-analysis" | "factor-samples" | "factor-bootstrap" | "factor-detail",
+  body: object,
+  onProgress: (job: Job<{data: T; reproducibility: {data_versions?: Record<string, string>}}>) => void,
+  signal: AbortSignal,
+) {
+  return submitJob<{data: T; reproducibility: {data_versions?: Record<string, string>}}>(kind, body, onProgress, signal);
+}
+
 async function submitJob<T>(
   kind: Job["kind"] | "bootstrap-analysis",
   body: object,

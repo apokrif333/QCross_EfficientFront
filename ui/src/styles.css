@@ -1204,6 +1204,50 @@ td small {
   );
   gap: 7px;
 }
+.factor-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 7px;
+  margin: 9px 0;
+}
+.factor-settings > label {
+  display: grid;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 8px;
+  background: #e2f1f2;
+}
+.factor-settings :is(input, select) { width: 100%; }
+.factor-options { display: flex; gap: 7px; flex-wrap: wrap; margin: 7px 0; }
+.factor-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  background: #e2f1f2;
+  padding: 6px 8px;
+}
+.factor-lab :is(fieldset, details) { margin-block: 9px; }
+.factor-lab fieldset { border: 0; padding: 0; min-width: 0; }
+.factor-lab .table-scroll { margin-top: 8px; }
+
+.factor-summary-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.factor-summary-mark > input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: 0;
+}
+.factor-summary-muted > td,
+.factor-summary-muted .factor-summary-name { opacity: 0.42; }
 .adaptive-market-controls,
 .adaptive-formula-controls {
   --field-column: 10rem;

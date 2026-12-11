@@ -726,6 +726,10 @@ export interface Job<T = Result> {
     | Kind
     | "stability-samples"
     | "stability-analysis"
+    | "factor-analysis"
+    | "factor-samples"
+    | "factor-bootstrap"
+    | "factor-detail"
     | "asset-trend-sensitivity"
     | "bootstrap-trend-sensitivity"
     | "bootstrap-samples"

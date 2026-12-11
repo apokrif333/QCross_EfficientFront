@@ -79,6 +79,8 @@ const AdaptiveMomentumLab = lazy(
 );
 const MOMENTUM_TAB = "Устойчивость парного Momentum";
 const ADAPTIVE_TAB = "Adaptive Momentum Lab";
+const FACTOR_TAB = "Factor Portfolio Stability Lab";
+const FactorPortfolioStabilityLab = lazy(() => import("./components/FactorPortfolioStabilityLab"));
 
 const TABS = [
   "Frontier",
@@ -87,6 +89,7 @@ const TABS = [
   "Bootstrap Calibration",
   MOMENTUM_TAB,
   ADAPTIVE_TAB,
+  FACTOR_TAB,
   "Rebalancing Optimization",
   "Compare",
   "Snapshot",
@@ -237,6 +240,7 @@ export default function App() {
   const [calibrationOpened, setCalibrationOpened] = useState(false);
   const [momentumOpened, setMomentumOpened] = useState(false);
   const [adaptiveOpened, setAdaptiveOpened] = useState(false);
+  const [factorOpened, setFactorOpened] = useState(false);
   const demoCalibrationLength = useRef<number | null>(null);
   const periodKey = JSON.stringify({
     instrument_ids: request.instrument_ids,
@@ -258,7 +262,7 @@ export default function App() {
         }
       : {}),
   });
-  const momentumTabOpen = tab === MOMENTUM_TAB || tab === ADAPTIVE_TAB;
+  const momentumTabOpen = tab === MOMENTUM_TAB || tab === ADAPTIVE_TAB || tab === FACTOR_TAB;
   useEffect(() => {
     setPeriodInfo("");
     setCommonObservations(undefined);
@@ -1119,6 +1123,7 @@ export default function App() {
                   if (t === "Bootstrap Calibration") setCalibrationOpened(true);
                   if (t === MOMENTUM_TAB) setMomentumOpened(true);
                   if (t === ADAPTIVE_TAB) setAdaptiveOpened(true);
+                  if (t === FACTOR_TAB) setFactorOpened(true);
                   setTab(t);
                 }}
               >
@@ -1173,6 +1178,13 @@ export default function App() {
                   instruments={instruments}
                   historyVersions={historyVersions}
                 />
+              </Suspense>
+            </div>
+          )}
+          {factorOpened && (
+            <div hidden={tab !== FACTOR_TAB}>
+              <Suspense fallback={<p role="status">Загружаем Factor Portfolio Stability Lab.</p>}>
+                <FactorPortfolioStabilityLab mode={mode} historyVersions={historyVersions} />
               </Suspense>
             </div>
           )}

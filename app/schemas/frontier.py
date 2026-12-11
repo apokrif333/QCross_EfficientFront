@@ -661,6 +661,10 @@ class JobRead(BaseModel):
         "rebalancing-optimization",
         "stability-samples",
         "stability-analysis",
+        "factor-analysis",
+        "factor-samples",
+        "factor-bootstrap",
+        "factor-detail",
         "asset-trend-sensitivity",
         "bootstrap-trend-sensitivity",
         "bootstrap-downside-sensitivity",
@@ -694,6 +698,12 @@ class StabilityJobResult(BaseModel):
     reproducibility: dict
 
 
+class FactorJobResult(BaseModel):
+    factor_lab: Literal[True]
+    data: dict
+    reproducibility: dict
+
+
 class JobResultRead(JobRead):
     result: (
         FrontierResult
@@ -713,5 +723,6 @@ class JobResultRead(JobRead):
         | TemporalMomentumResult
         | AdaptiveJobResult
         | StabilityJobResult
+        | FactorJobResult
         | None
     )

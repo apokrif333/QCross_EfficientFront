@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from app.api.routes import (
     adaptive_momentum,
     bootstrap_calibration,
+    factor_stability,
     frontier,
     health,
     instruments,
@@ -23,6 +24,7 @@ for analytics in (
     pairwise_momentum,
     adaptive_momentum,
     rebalancing_stability,
+    factor_stability,
 ):
     router.include_router(
         analytics.router, dependencies=[Depends(monthly_refresh.refresh_before_analysis)]
